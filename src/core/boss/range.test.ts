@@ -9,10 +9,19 @@ import {
   analyzeRange,
   describeExtent,
   describeSpan,
+  boxFields,
   dodgeCheck,
   dragHandle,
-  drawTo,
+  drawBox,
+  effectiveParams,
+  fieldsToParams,
   inspectSpot,
+  makeContext,
+  moveRange,
+  movable,
+  patternHazards,
+  rangeBox,
+  rangeReadout,
   newBossDefaults,
   newPattern,
   openWarnings,
@@ -50,67 +59,172 @@ describe('자리 하나 판정 (spotChecker)', () => {
   });
 });
 
-describe('손잡이', () => {
-  it('손잡이를 제자리에서 놓으면 값이 그대로다 (모든 모양, 보스 앞·뒤)', () => {
-    const variants: Pattern[] = [
-      ...SHAPES.map((s) => pat(s)),
-      pat('projectile', {}, { aim: 'fixed', angleDeg: 200 }),
-      pat('projectile', {}, { aim: 'spiral', angleDeg: 90, spreadDeg: 40 }),
-      pat('area', {}, { form: 'circle', size: 200 }),
-      pat('area', {}, { at: 'boss' }),
-      pat('arc', {}, { direction: 'fixed', angleDeg: 90 }),
-    ];
-    for (const dummyX of [160, 900]) {
-      for (const p of variants) {
-        const { ctx, snap } = rangeScene(p, boss, dummyX);
-        for (const h of rangeHandles(p, ctx, snap)) {
-          expect({ shape: p.shape, key: h.key, params: dragHandle(p, h.key, h, ctx, snap) }).toEqual({ shape: p.shape, key: h.key, params: p.params });
+describe('예전 패턴 (2026-12-01 전 값만 있음)', () => {
+  it('새 값이 없으면 판정 모양이 예전과 같다', () => {
+    const ctx = makeContext(boss, [], { kind: 'phase', phase: { id: 'x', patterns: [], sequence: [] } });
+    const snap = { slot: 0, patternId: 'p', start: 0, facing: -1 as const, targetX: 160, aim: Math.PI };
+    const legacy = (shape: PatternShape, params: Record<string, number | string>): Pattern => ({ ...newPattern('p', shape), params });
+    // 찌르기: 보스 앞(768)에서 시작, 가운데 높이 48
+    expect(patternHazards(legacy('thrust', { length: 220, width: 40 }), snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 768 - 220, y: 28, w: 220, h: 40 });
+    // 휘두르기: 가운데 높이 52.8, 수평
+    expect(patternHazards(legacy('arc', { radius: 140, angleDeg: 120, direction: 'player' }), snap, 0, ctx)[0].shape).toMatchObject({ kind: 'sector', cy: ARC_Y, mid: Math.PI });
+    // 범위: 높이 = 크기 × 0.8
+    expect(patternHazards(legacy('area', { form: 'rect', size: 160, at: 'player' }), snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 80, y: 0, w: 160, h: 128 });
+    // 돌진: 높이 = 보스 키
+    expect(patternHazards(legacy('dash', { distance: 400, width: 60 }), snap, 0, ctx)[0].shape).toMatchObject({ h: 96 });
+    // 화면에 보이는 값도 같은 값
+    expect(effectiveParams(legacy('arc', { radius: 140, angleDeg: 120, direction: 'player' })).centerY).toBe(ARC_Y);
+    expect(effectiveParams(legacy('area', { form: 'rect', size: 200, at: 'boss' })).height).toBe(160);
+  });
+});
+
+describe('범위 위치·높이 값', () => {
+  it('찌르기 시작 거리·가운데 높이, 휘두르기 기울기·중심 높이, 범위 가로 위치·높이, 돌진 높이', () => {
+    const { ctx, snap } = rangeScene(pat('thrust'), boss, 160); // 보스는 왼쪽을 본다
+    expect(patternHazards(pat('thrust', {}, { offset: 50, length: 200, centerY: 60, width: 60 }), snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 768 - 250, y: 30, w: 200, h: 60 });
+    const arc = patternHazards(pat('arc', {}, { tiltDeg: 30, centerY: 70 }), snap, 0, ctx)[0].shape;
+    expect(arc).toMatchObject({ kind: 'sector', cy: 70 });
+    expect((arc as { mid: number }).mid).toBeCloseTo(Math.PI - Math.PI / 6, 9); // 왼쪽을 보며 위로 30°
+    expect(patternHazards(pat('area', {}, { at: 'boss', shift: 100, height: 200 }), snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 800 - 100 - 80, y: 0, w: 160, h: 200 });
+    expect(patternHazards(pat('dash', {}, { height: 40 }), snap, 0, ctx)[0].shape).toMatchObject({ h: 40 });
+  });
+});
+
+describe('손잡이 · 그리기 · 옮기기', () => {
+  const variants: Pattern[] = [
+    ...SHAPES.map((s) => pat(s)),
+    pat('projectile', {}, { aim: 'fixed', angleDeg: 200 }),
+    pat('projectile', {}, { aim: 'spiral', angleDeg: 90, spreadDeg: 40 }),
+    pat('area', {}, { form: 'circle', size: 200 }),
+    pat('area', {}, { at: 'boss', shift: 50 }),
+    pat('arc', {}, { direction: 'fixed', angleDeg: 90, tiltDeg: 20 }),
+    pat('thrust', {}, { offset: 40, centerY: 70, width: 30 }),
+  ];
+
+  it('손잡이를 제자리에서 놓으면 값이 그대로다 (모든 모양, 보스 앞·뒤, 끌기 단위 1px·맞추지 않음)', () => {
+    for (const unit of [0, 1]) {
+      for (const dummyX of [160, 900]) {
+        for (const p of variants) {
+          const { ctx, snap } = rangeScene(p, boss, dummyX);
+          for (const h of rangeHandles(p, ctx, snap)) {
+            expect({ shape: p.shape, key: h.key, unit, params: dragHandle(p, h.key, h, ctx, snap, unit) }).toEqual({ shape: p.shape, key: h.key, unit, params: effectiveParams(p) });
+          }
         }
       }
     }
   });
 
-  it('찌르기: 길이·폭 손잡이와 빈 곳 끌기', () => {
+  it('찌르기: 끈 상자가 그대로 범위가 된다 (보스 앞 50~250px, 높이 30~90px)', () => {
     const p = pat('thrust');
-    const { ctx, snap } = rangeScene(p, boss, 160); // 플레이어가 왼쪽 → 보스는 왼쪽을 본다
+    const { ctx, snap } = rangeScene(p, boss, 160);
     const front = 800 - BOSS_W / 2;
-    expect(dragHandle(p, 'length', { x: front - 301, y: 0 }, ctx, snap).length).toBe(300);
-    expect(dragHandle(p, 'width', { x: 0, y: THRUST_Y + 31 }, ctx, snap).width).toBe(60);
-    expect(drawTo(p, { x: front - 150, y: THRUST_Y - 25 }, ctx, snap)).toMatchObject({ length: 150, width: 50 });
-    // 아주 짧게 끌어도 최소값
-    expect(dragHandle(p, 'length', { x: front + 50, y: 0 }, ctx, snap).length).toBe(10);
+    const params = drawBox(p, { x: front - 250, y: 90 }, { x: front - 50, y: 30 }, ctx, snap);
+    expect(params).toMatchObject({ offset: 50, length: 200, width: 60, centerY: 60 });
+    const after = { ...p, params };
+    expect(activeBounds(after, boss, 160)).toEqual({ x1: front - 250, x2: front - 50, y1: 30, y2: 90 });
+    expect(boxFields(after, ctx, snap)).toEqual({ near: 50, far: 250, bottom: 30, top: 90 });
+    expect(rangeReadout(after, ctx, snap)).toBe('보스 앞 50~250px · 높이 30~90px');
   });
 
-  it('플레이어가 보스 뒤에 있으면 보스가 돌아서고 손잡이도 오른쪽에 있다', () => {
+  it('찌르기: 네 변 손잡이는 그 변만 움직인다', () => {
+    const p = pat('thrust', {}, { offset: 50, length: 200, width: 60, centerY: 60 });
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const front = 800 - BOSS_W / 2;
+    // 왼쪽 끝(먼 쪽)을 보스 앞 300px로 → 시작은 그대로 50
+    expect(dragHandle(p, 'left', { x: front - 300, y: 0 }, ctx, snap)).toMatchObject({ offset: 50, length: 250 });
+    // 오른쪽 끝(가까운 쪽)을 보스 앞 100px로 → 끝(250)은 그대로
+    expect(dragHandle(p, 'right', { x: front - 100, y: 0 }, ctx, snap)).toMatchObject({ offset: 100, length: 150 });
+    // 윗변 120 → 아랫변 30 그대로
+    expect(dragHandle(p, 'top', { x: 0, y: 120 }, ctx, snap)).toMatchObject({ width: 90, centerY: 75 });
+    // 아랫변 0 → 윗변 90 그대로
+    expect(dragHandle(p, 'bottom', { x: 0, y: -20 }, ctx, snap)).toMatchObject({ width: 90, centerY: 45 });
+    // 변이 서로 넘어가지 않는다
+    expect(dragHandle(p, 'top', { x: 0, y: 0 }, ctx, snap)).toMatchObject({ width: 5 });
+  });
+
+  it('끌기 단위 5px: 끄는 변만 5의 배수에 맞고 나머지는 그대로', () => {
+    const p = pat('thrust'); // 아랫변 28, 윗변 68
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    expect(dragHandle(p, 'top', { x: 0, y: 71 }, ctx, snap, 5)).toMatchObject({ width: 42, centerY: 49 }); // 윗변 70, 아랫변 28 그대로
+    expect(dragHandle(p, 'left', { x: 768 - 252, y: 0 }, ctx, snap, 5)).toMatchObject({ offset: 0, length: 250, width: 40, centerY: 48 });
+  });
+
+  it('끌기 단위: 1px이면 그대로, 25px이면 25 단위', () => {
     const p = pat('thrust');
-    const { ctx, snap } = rangeScene(p, boss, 900);
-    expect(snap.facing).toBe(1);
-    const len = rangeHandles(p, ctx, snap).find((h) => h.key === 'length')!;
-    expect(len.x).toBe(800 + BOSS_W / 2 + 220);
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const front = 800 - BOSS_W / 2;
+    expect(drawBox(p, { x: front - 237, y: 81 }, { x: front - 13, y: 27 }, ctx, snap, 1)).toMatchObject({ offset: 13, length: 224, width: 54, centerY: 54 });
+    // 13 → 25, 237 → 225, 27 → 25, 81 → 75
+    expect(drawBox(p, { x: front - 237, y: 81 }, { x: front - 13, y: 27 }, ctx, snap, 25)).toMatchObject({ offset: 25, length: 200, width: 50, centerY: 50 });
   });
 
-  it('휘두르기 반지름·각도, 돌진 거리·폭, 탄막 방향·퍼짐, 범위 크기', () => {
-    const arc = pat('arc');
-    const a = rangeScene(arc, boss, 160);
-    expect(dragHandle(arc, 'radius', { x: 800 - 200, y: ARC_Y }, a.ctx, a.snap).radius).toBe(200);
-    // 위쪽 45° → 부채꼴 전체 90°
-    expect(dragHandle(arc, 'angle', { x: 800 - 100, y: ARC_Y + 100 }, a.ctx, a.snap).angleDeg).toBe(90);
+  it('찌르기·범위는 잡고 옮기면 크기는 그대로 자리만 바뀐다', () => {
+    const p = pat('thrust', {}, { offset: 50, length: 200, width: 60, centerY: 60 });
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    expect(moveRange(p, { x: -40, y: 20 }, ctx, snap)).toMatchObject({ offset: 90, length: 200, width: 60, centerY: 80 });
+    // 보스 쪽으로 너무 밀면 시작은 0에서 멈춘다
+    expect(moveRange(p, { x: 500, y: 0 }, ctx, snap)).toMatchObject({ offset: 0 });
+    const area = pat('area', {}, { at: 'boss', shift: 0, size: 160, height: 100 });
+    const a = rangeScene(area, boss, 160);
+    expect(moveRange(area, { x: -200, y: 50 }, a.ctx, a.snap)).toMatchObject({ shift: 200, size: 160, height: 100 });
+    expect(movable(pat('dash'))).toBe(false);
+    expect(moveRange(pat('arc'), { x: 0, y: 30 }, a.ctx, a.snap)).toMatchObject({ centerY: 85 });
+  });
 
+  it('사각 범위: 끈 상자의 가로가 폭·위치, 윗변이 높이 (아랫변은 바닥)', () => {
+    const p = pat('area', {}, { at: 'boss' });
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const params = drawBox(p, { x: 300, y: 40 }, { x: 420, y: 210 }, ctx, snap);
+    expect(params).toMatchObject({ size: 120, shift: 440, height: 210 });
+    expect(patternHazards({ ...p, params }, snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 300, y: 0, w: 120, h: 210 });
+    expect(boxFields({ ...p, params }, ctx, snap)).toEqual({ near: 348, far: 468, bottom: 0, top: 210 });
+    // 위치 player면 보스 기준 숫자는 없다
+    expect(boxFields(pat('area'), ctx, snap)).toBeNull();
+  });
+
+  it('보스 기준 숫자를 넣으면 맞추지 않고 그대로', () => {
+    const p = pat('thrust');
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const params = fieldsToParams(p, { near: 12, far: 233, bottom: 31, top: 77 }, ctx, snap);
+    expect(params).toMatchObject({ offset: 12, length: 221, width: 46, centerY: 54 });
+    expect(boxFields({ ...p, params }, ctx, snap)).toEqual({ near: 12, far: 233, bottom: 31, top: 77 });
+  });
+
+  it('휘두르기: 반지름 손잡이는 반지름과 기울기, 그리기도 같음, 각도 손잡이', () => {
+    const arc = pat('arc', {}, { centerY: 50 });
+    const a = rangeScene(arc, boss, 160);
+    // 보스에서 왼쪽 위 45°, 거리 200 → 반지름 200, 기울기 45
+    const pt = { x: 800 - 200 * Math.SQRT1_2, y: 50 + 200 * Math.SQRT1_2 };
+    expect(dragHandle(arc, 'radius', pt, a.ctx, a.snap)).toMatchObject({ radius: 200, tiltDeg: 45 });
+    expect(drawBox(arc, { x: 0, y: 0 }, pt, a.ctx, a.snap)).toMatchObject({ radius: 200, tiltDeg: 45 });
+    // 수평에서 위로 45° → 부채꼴 전체 90°
+    expect(dragHandle(arc, 'angle', { x: 800 - 100, y: 50 + 100 }, a.ctx, a.snap).angleDeg).toBe(90);
+  });
+
+  it('돌진 거리·폭·높이, 탄막 방향, 둥근 범위 크기', () => {
     const dash = pat('dash');
     const d = rangeScene(dash, boss, 160);
     expect(dragHandle(dash, 'distance', { x: 800 - 500, y: 0 }, d.ctx, d.snap).distance).toBe(500);
     expect(dragHandle(dash, 'dashWidth', { x: 800 - 400 - 50, y: 0 }, d.ctx, d.snap).width).toBe(100);
+    expect(dragHandle(dash, 'top', { x: 0, y: 61 }, d.ctx, d.snap).height).toBe(60);
+    expect(drawBox(dash, { x: 700, y: 10 }, { x: 800 - 300, y: 70 }, d.ctx, d.snap)).toMatchObject({ distance: 300, height: 70 });
 
     const fixed = pat('projectile', {}, { aim: 'fixed' });
     const f = rangeScene(fixed, boss, 160);
     const muzzle = rangeDrawing(fixed, f.ctx, f.snap).paths[0];
     expect(dragHandle(fixed, 'direction', { x: muzzle.x1 - 100, y: muzzle.y1 + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
-    expect(drawTo(fixed, { x: muzzle.x1 - 100, y: muzzle.y1 + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
+    expect(drawBox(fixed, { x: 0, y: 0 }, { x: muzzle.x1 - 100, y: muzzle.y1 + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
 
-    const area = pat('area');
-    const ar = rangeScene(area, boss, 300); // 위치 player → 더미 발밑
-    expect(dragHandle(area, 'size', { x: 300 + 120, y: 10 }, ar.ctx, ar.snap).size).toBe(240);
-    expect(dragHandle(area, 'size', { x: 300 + 10, y: 200 }, ar.ctx, ar.snap).size).toBe(250); // 높이로 끌면 높이 = 크기×0.8
+    const circle = pat('area', {}, { form: 'circle' });
+    const c = rangeScene(circle, boss, 300); // 위치 player → 더미 발밑
+    expect(dragHandle(circle, 'size', { x: 300 + 120, y: 0 }, c.ctx, c.snap).size).toBe(240);
+  });
+
+  it('플레이어가 보스 뒤에 있으면 보스가 돌아서고 범위도 오른쪽으로 나간다', () => {
+    const p = pat('thrust');
+    const { ctx, snap } = rangeScene(p, boss, 900);
+    expect(snap.facing).toBe(1);
+    expect(rangeBox(p, ctx, snap)).toMatchObject({ xl: 832, xr: 832 + 220 });
   });
 
   it('탄막 그리기: 조준 player면 탄 길이 플레이어 쪽, 탄 수만큼', () => {
@@ -119,6 +233,7 @@ describe('손잡이', () => {
     const paths = rangeDrawing(p, ctx, snap).paths;
     expect(paths).toHaveLength(5);
     for (const q of paths) expect(q.x2).toBeLessThan(q.x1);
+    expect(rangeReadout(p, ctx, snap)).toBe('플레이어 조준 · 퍼짐 30° · 탄 5개');
   });
 });
 

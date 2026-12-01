@@ -165,34 +165,41 @@ export function patternHazards(p: Pattern, snap: Snapshot, rel: number, ctx: Sim
       if (!phase) return out;
       const facing = str(p, 'direction', 'player') === 'player' ? f : -1;
       const half = (num(p, 'angleDeg', 120) * Math.PI) / 360;
-      out.push({ key, phase, shape: { kind: 'sector', cx: bx, cy: ARC_Y, r: num(p, 'radius', 140), mid: facing > 0 ? 0 : Math.PI, half } });
+      // 기울기: 보는 쪽에서 위로 + (2026-12-01)
+      const tilt = (num(p, 'tiltDeg', 0) * Math.PI) / 180;
+      out.push({ key, phase, shape: { kind: 'sector', cx: bx, cy: num(p, 'centerY', ARC_Y), r: num(p, 'radius', 140), mid: facing > 0 ? tilt : Math.PI - tilt, half } });
       return out;
     }
     case 'thrust': {
       if (!phase) return out;
       const len = num(p, 'length', 220);
       const w = num(p, 'width', 40);
-      out.push({ key, phase, shape: { kind: 'rect', x: f > 0 ? front : front - len, y: THRUST_Y - w / 2, w: len, h: w } });
+      // 보스 몸 앞에서 offset만큼 떨어져 시작, 가운데 높이 centerY (2026-12-01)
+      const off = num(p, 'offset', 0);
+      const cy = num(p, 'centerY', THRUST_Y);
+      out.push({ key, phase, shape: { kind: 'rect', x: f > 0 ? front + off : front - off - len, y: cy - w / 2, w: len, h: w } });
       return out;
     }
     case 'area': {
       if (!phase) return out;
       const size = num(p, 'size', 160);
-      const cx = str(p, 'at', 'player') === 'player' ? snap.targetX : bx;
-      const shape: Shape = str(p, 'form', 'rect') === 'circle' ? { kind: 'circle', cx, cy: 0, r: size / 2 } : { kind: 'rect', x: cx - size / 2, y: 0, w: size, h: size * 0.8 };
+      // 기준(플레이어 발밑·보스) + 보스가 보는 쪽으로 shift (2026-12-01)
+      const cx = (str(p, 'at', 'player') === 'player' ? snap.targetX : bx) + f * num(p, 'shift', 0);
+      const shape: Shape = str(p, 'form', 'rect') === 'circle' ? { kind: 'circle', cx, cy: 0, r: size / 2 } : { kind: 'rect', x: cx - size / 2, y: 0, w: size, h: num(p, 'height', size * 0.8) };
       out.push({ key, phase, shape });
       return out;
     }
     case 'dash': {
       if (!phase) return out;
       const w = num(p, 'width', BOSS_W);
+      const h = num(p, 'height', BOSS_H);
       const dist = num(p, 'distance', 300) * f;
       if (phase === 'telegraph') {
         const x0 = Math.min(bx, bx + dist) - w / 2;
-        out.push({ key, phase, shape: { kind: 'rect', x: x0, y: 0, w: Math.abs(dist) + w, h: BOSS_H } });
+        out.push({ key, phase, shape: { kind: 'rect', x: x0, y: 0, w: Math.abs(dist) + w, h } });
       } else {
         const x = bossXAt(p, snap, rel, ctx);
-        out.push({ key, phase, shape: { kind: 'rect', x: x - w / 2, y: 0, w, h: BOSS_H } });
+        out.push({ key, phase, shape: { kind: 'rect', x: x - w / 2, y: 0, w, h } });
       }
       return out;
     }

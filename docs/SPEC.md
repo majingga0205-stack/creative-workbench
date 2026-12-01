@@ -378,10 +378,12 @@ type Pattern = { id: string; name: string;
 | 모양 | params | 예 |
 |---|---|---|
 | projectile | count, spreadDeg, speed, intervalMs, aim(player · fixed · spiral), angleDeg, radius | 활 탄막 |
-| arc | radius, angleDeg, direction(player · fixed) | 검 휘두르기 |
-| thrust | length, width | 창 찌르기 |
-| area | form(circle · rect), size, at(player · boss) | 내려찍기 |
-| dash | distance, width | 돌진 |
+| arc | radius, angleDeg, direction(player · fixed), tiltDeg(기울기, 위로 +), centerY(중심 높이) | 검 휘두르기 |
+| thrust | length, width(두께), offset(보스 몸 앞에서 시작 거리), centerY(가운데 높이) | 창 찌르기 |
+| area | form(circle · rect), size(폭·지름), at(player · boss), shift(기준에서 보스가 보는 쪽으로 가로 위치), height(사각 높이) | 내려찍기 |
+| dash | distance, width, height(판정 높이) | 돌진 |
+
+tiltDeg·centerY·offset·shift·height는 2026-12-01에 더했다(범위를 원하는 자리에 정확히 두려고). 이 값이 없는 예전 패턴은 예전 모양 그대로다: 찌르기 offset 0·centerY 48, 휘두르기 tiltDeg 0·centerY 52.8, 범위 shift 0·height = size × 0.8, 돌진 height 96.
 
 ### 페이즈 카드
 
@@ -423,8 +425,11 @@ $$
 ### 범위 편집과 분석 (2026-12-01 추가, 사용자 요청)
 
 - 페이즈의 패턴 하나를 골라, 미리보기와 같은 축척의 횡스크롤 정지 화면에서 판정 범위를 **끌어서** 정한다.
-  - 빈 곳을 끌면 범위 끝이 그 자리로 온다: 찌르기 길이·폭, 휘두르기 반지름, 범위 크기, 돌진 거리, 탄막 방향(조준 fixed·spiral) 또는 퍼짐(조준 player).
-  - 손잡이로 값 하나씩 고친다: 찌르기 길이·폭, 휘두르기 반지름·각도, 범위 크기, 돌진 거리·폭, 탄막 방향·퍼짐. 손잡이에 초점을 두고 방향키로 5px(5°)씩 움직인다.
+  - 빈 곳을 끌면(누른 곳 → 놓은 곳) 그 상자가 그대로 범위가 된다: 찌르기는 네 변 모두, 사각 범위는 가로와 윗변(바닥에서 솟음), 둥근 범위는 가로 폭이 지름. 휘두르기·돌진·탄막은 놓은 곳까지 닿게(휘두르기 반지름·기울기, 돌진 거리·높이, 탄막 방향 또는 퍼짐). 범위 위에서 새로 그리려면 Shift를 누른 채 끈다.
+  - 범위 안을 잡고 끌면 크기는 그대로 옮겨진다(찌르기는 가로·세로, 범위는 가로, 휘두르기는 중심 높이).
+  - 손잡이로 하나씩 고친다: 찌르기 네 변, 사각 범위 왼쪽·오른쪽·윗변, 둥근 범위 크기, 휘두르기 반지름·기울기와 각도, 돌진 거리·폭·높이, 탄막 방향·퍼짐. 끄는 변만 움직이고 나머지는 그대로. 손잡이에 초점을 두고 방향키로 1px씩.
+  - 끌기 단위를 1·5·10·25px에서 고른다(각도는 1px이면 1°, 아니면 5°). 50px 눈금(보스 앞 거리·바닥에서 높이)과 지금 범위 숫자('보스 앞 a~bpx · 높이 c~dpx')를 화면에 띄운다.
+  - 찌르기와 보스 위치 사각 범위는 '보스 앞 시작·끝, 아래·위' 숫자로도 정확히 넣는다.
   - 플레이어 더미를 끌어 서 있는 자리를 바꾼다. 플레이어를 노리는 패턴(탄막 조준 player, 범위 위치 player, 방향 player)은 그 자리를 노린다.
 - 같은 카드에서 전조(시전)·공격·후딜·쿨다운(타이밍 막대), 피해, 대응, 모양별 값을 고친다.
 - 분석 — 모두 기하 계산이고 판정 규칙은 '피할 수 있나'와 같다(패턴 시작 순간 그 자리에 서 있다고 봄).

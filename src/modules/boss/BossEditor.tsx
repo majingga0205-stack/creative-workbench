@@ -6,6 +6,7 @@ import {
   SHAPE_LABELS,
   buildTimeline,
   duplicatePhase,
+  effectiveParams,
   newPattern,
   newPhase,
   openWarnings,
@@ -400,7 +401,7 @@ function PatternEditor({ phase, settings, onChange }: { phase: Phase; settings: 
               </div>
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-stone-500">{SHAPE_LABELS[p.shape]} 값 (미리보기·범위 분석에 씀 — 아래 '범위 편집 · 분석'에서 끌어서도 고쳐요)</summary>
-                <ShapeParamFields pattern={p} onChange={(params) => upd(p.id, { params })} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" />
+                <ShapeParamFields pattern={{ ...p, params: effectiveParams(p) }} onChange={(params) => upd(p.id, { params })} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" />
               </details>
               <WarningList warnings={warns} onMark={(kind, mark) => upd(p.id, setWarningMark(p, kind, mark))} />
             </div>

@@ -8,20 +8,27 @@ import {
   SHAPE_LABELS,
   SPOT_LABELS,
   activeBounds,
+  boxFields,
   describeExtent,
   describeSpan,
   dragHandle,
-  drawTo,
+  drawBox,
+  effectiveParams,
+  fieldsToParams,
   inspectSpot,
+  moveRange,
+  movable,
   num,
   patternPressure,
   patternWarnings,
   rangeDrawing,
   rangeHandles,
+  rangeReadout,
   rangeScene,
   rangeWarnings,
   scanRange,
   setWarningMark,
+  type BoxFields,
   type HandleKey,
   type Point,
   type PressureSettings,
@@ -36,8 +43,11 @@ type BossLike = Pick<Boss, 'arena' | 'player'>;
 
 const KIND_COLOR: Record<SpotKind, string> = { safe: '#e7e5e4', walk: '#14b8a6', other: '#f59e0b', none: '#dc2626' };
 const KINDS: SpotKind[] = ['safe', 'walk', 'other', 'none'];
-const STRIP_GAP = 10;
+/** 바닥과 띠 사이 (보스 앞 거리 눈금 글자가 들어간다) */
+const STRIP_GAP = 22;
 const STRIP_H = 16;
+const GRID = 50;
+const UNITS = [1, 5, 10, 25];
 /** 방향키 한 번에 손잡이를 움직이는 거리(아레나 px). 각도 손잡이는 반지름 130px에서 약 5° */
 const NUDGE: Partial<Record<HandleKey, number>> = { angle: 12, direction: 12, spread: 12 };
 
@@ -46,6 +56,7 @@ const analysisKey = (p: Pattern) => JSON.stringify([p.id, p.shape, p.telegraphMs
 
 export function RangeCard({ boss, phase, settings, onChange }: { boss: BossLike; phase: Phase; settings: PressureSettings; onChange: (patch: Partial<Phase>) => void }) {
   const [selId, setSelId] = useState(phase.patterns[0]?.id ?? '');
+  const [unit, setUnit] = useState(5);
   const pattern = phase.patterns.find((x) => x.id === selId) ?? phase.patterns[0];
   if (!pattern) return null;
   const upd = (patch: Partial<Pattern>) => onChange({ patterns: phase.patterns.map((x) => (x.id === pattern.id ? { ...x, ...patch } : x)) });
@@ -53,28 +64,42 @@ export function RangeCard({ boss, phase, settings, onChange }: { boss: BossLike;
     <Card
       title={`범위 편집 · 분석 — ${phase.name}`}
       actions={
-        <Select aria-label="범위를 볼 패턴" className="!w-48 !py-1" value={pattern.id} onChange={(e) => setSelId(e.target.value)}>
-          {phase.patterns.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} ({SHAPE_LABELS[p.shape]})
-            </option>
-          ))}
-        </Select>
+        <span className="flex flex-wrap items-center gap-1.5">
+          <Select aria-label="범위를 볼 패턴" className="!w-48 !py-1" value={pattern.id} onChange={(e) => setSelId(e.target.value)}>
+            {phase.patterns.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({SHAPE_LABELS[p.shape]})
+              </option>
+            ))}
+          </Select>
+          <label className="flex items-center gap-1 text-xs text-stone-600">
+            끌기 단위
+            <Select aria-label="끌기 단위" className="!w-20 !py-1" value={unit} onChange={(e) => setUnit(Number(e.target.value))}>
+              {UNITS.map((u) => (
+                <option key={u} value={u}>
+                  {u}px
+                </option>
+              ))}
+            </Select>
+          </label>
+        </span>
       }
     >
-      <RangeEditor key={pattern.id} boss={boss} pattern={pattern} settings={settings} onChange={upd} />
+      <RangeEditor key={pattern.id} boss={boss} pattern={pattern} settings={settings} unit={unit} onChange={upd} />
     </Card>
   );
 }
 
-function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pattern: Pattern; settings: PressureSettings; onChange: (patch: Partial<Pattern>) => void }) {
+function RangeEditor({ boss, pattern, settings, unit, onChange }: { boss: BossLike; pattern: Pattern; settings: PressureSettings; unit: number; onChange: (patch: Partial<Pattern>) => void }) {
   const W = boss.arena.width;
   const H = boss.arena.height;
   const [dummyX, setDummyX] = useState(160);
   const [dragging, setDragging] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
   const clipId = useId();
-  const drag = useRef<{ kind: 'handle'; key: HandleKey } | { kind: 'dummy'; offset: number } | { kind: 'draw' } | null>(null);
+  const drag = useRef<
+    { kind: 'handle'; key: HandleKey } | { kind: 'dummy'; offset: number } | { kind: 'draw'; from: Point; moved: boolean } | { kind: 'move'; from: Point; start: Pattern } | null
+  >(null);
   /** 끄는 동안에는 끌기 시작할 때의 패턴으로 바닥 전체 분석을 둔다 (놓으면 다시 계산) */
   const frozen = useRef<Pattern>(pattern);
 
@@ -84,6 +109,13 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
   const { ctx, snap, dummyX: dx } = rangeScene(pattern, bossLike, dummyX);
   const drawing = rangeDrawing(pattern, ctx, snap);
   const handles = rangeHandles(pattern, ctx, snap);
+  const front = ctx.bossHomeX + (snap.facing * BOSS_W) / 2;
+  const ticks: number[] = [];
+  for (let d = 0; front + snap.facing * d >= 0 && front + snap.facing * d <= W; d += GRID) ticks.push(d);
+  const readout = rangeReadout(pattern, ctx, snap);
+  const fields = boxFields(pattern, ctx, snap);
+  const setField = (k: keyof BoxFields, n: number) => fields && setParams(fieldsToParams(pattern, { ...fields, [k]: n }, ctx, snap));
+  const shown = { ...pattern, params: effectiveParams(pattern) };
 
   // 바닥 전체 분석(무거움): 끄는 중이면 멈춰 두고, 숫자를 고칠 때는 화면이 먼저 바뀌게 미룬다
   const scanTarget = useDeferredValue(dragging ? frozen.current : pattern);
@@ -115,8 +147,14 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
     const d = drag.current;
     if (!d) return;
     if (d.kind === 'dummy') setDummyX(Math.min(W - boss.player.width / 2, Math.max(boss.player.width / 2, Math.round(pt.x - d.offset))));
-    else if (d.kind === 'handle') setParams(dragHandle(pattern, d.key, pt, ctx, snap));
-    else setParams(drawTo(pattern, pt, ctx, snap));
+    else if (d.kind === 'handle') setParams(dragHandle(pattern, d.key, pt, ctx, snap, unit));
+    else if (d.kind === 'move') setParams(moveRange(d.start, { x: pt.x - d.from.x, y: pt.y - d.from.y }, ctx, snap, unit));
+    else {
+      // 누르고 조금이라도 끌어야 그린다 (그냥 누르면 아무것도 바뀌지 않음)
+      if (!d.moved && Math.hypot(pt.x - d.from.x, pt.y - d.from.y) < 4) return;
+      d.moved = true;
+      setParams(drawBox(pattern, d.from, pt, ctx, snap, unit));
+    }
   };
   const onDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
@@ -124,12 +162,14 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
     if (!pt) return;
     const el = e.target as Element;
     const handle = el.closest('[data-handle]')?.getAttribute('data-handle') as HandleKey | null;
-    drag.current = handle ? { kind: 'handle', key: handle } : el.closest('[data-dummy]') ? { kind: 'dummy', offset: pt.x - dx } : { kind: 'draw' };
+    if (handle) drag.current = { kind: 'handle', key: handle };
+    else if (el.closest('[data-dummy]')) drag.current = { kind: 'dummy', offset: pt.x - dx };
+    else if (!e.shiftKey && el.closest('[data-zone]') && movable(pattern)) drag.current = { kind: 'move', from: pt, start: pattern };
+    else drag.current = { kind: 'draw', from: pt, moved: false };
     frozen.current = pattern;
     setDragging(true);
     svgRef.current?.setPointerCapture(e.pointerId);
     e.preventDefault();
-    if (drag.current.kind === 'draw') apply(pt);
   };
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!drag.current) return;
@@ -141,12 +181,12 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
     setDragging(false);
   };
   const nudge = (key: HandleKey, h: Point) => (e: React.KeyboardEvent) => {
-    const step = NUDGE[key] ?? 5;
+    const step = NUDGE[key] ?? Math.max(1, unit);
     const delta: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
     const v = delta[e.key];
     if (!v) return;
     e.preventDefault();
-    setParams(dragHandle(pattern, key, { x: h.x + v[0], y: h.y + v[1] }, ctx, snap));
+    setParams(dragHandle(pattern, key, { x: h.x + v[0], y: h.y + v[1] }, ctx, snap, 1));
   };
 
   // ── 그리기 도우미 (y를 뒤집는다) ──
@@ -198,10 +238,33 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
                 <rect x={0} y={0} width={W} height={H} />
               </clipPath>
             </defs>
+            {/* 눈금: 보스 앞 거리(보는 쪽)와 바닥에서 높이, 50px마다 */}
+            <g pointerEvents="none" data-testid="range-grid">
+              {Array.from({ length: Math.floor(H / GRID) }, (_, k) => (k + 1) * GRID).map((y) => (
+                <g key={`h${y}`}>
+                  <line x1={0} y1={Y(y)} x2={W} y2={Y(y)} stroke="#e7e5e4" strokeWidth={1} />
+                  <text x={4} y={Y(y) - 3} fontSize={10} fill="#a8a29e">
+                    {y}
+                  </text>
+                </g>
+              ))}
+              {ticks.map((d) => (
+                <g key={`v${d}`}>
+                  <line x1={front + snap.facing * d} y1={0} x2={front + snap.facing * d} y2={H} stroke={d === 0 ? '#d6d3d1' : '#e7e5e4'} strokeWidth={1} />
+                  {d % 100 === 0 && (
+                    <text x={front + snap.facing * d} y={H + 14} fontSize={10} fill="#78716c" textAnchor="middle">
+                      {d}
+                    </text>
+                  )}
+                </g>
+              ))}
+            </g>
             <line x1={0} y1={H} x2={W} y2={H} stroke="#d6d3d1" strokeWidth={2} />
             {/* 판정 범위 (바닥 아래와 아레나 밖은 자른다) */}
             <g clipPath={`url(#${clipId})`}>
-              {drawing.zones.map((s, k) => shapeEl(s, k, { fill: 'rgba(220, 38, 38, 0.28)', stroke: 'rgba(153, 27, 27, 0.85)', strokeWidth: 1.5 }))}
+              {drawing.zones.map((s, k) =>
+                shapeEl(s, k, { fill: 'rgba(220, 38, 38, 0.28)', stroke: 'rgba(153, 27, 27, 0.85)', strokeWidth: 1.5, className: movable(pattern) ? 'cursor-move' : undefined, ...({ 'data-zone': '1' } as object) }),
+              )}
               {drawing.paths.map((q, k) => (
                 <line key={`b${k}`} x1={q.x1} y1={Y(q.y1)} x2={q.x2} y2={Y(q.y2)} stroke="rgba(220, 38, 38, 0.3)" strokeWidth={Math.max(2, 2 * q.r)} strokeLinecap="round" />
               ))}
@@ -265,6 +328,10 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
               ))}
             </g>
             <path d={`M ${dx} ${H + STRIP_GAP - 1} l -5 -6 l 10 0 Z`} fill="#0f766e" pointerEvents="none" />
+            {/* 지금 범위 숫자 */}
+            <text x={12} y={22} fontSize={15} fontWeight={dragging ? 700 : 500} fill={dragging ? '#0f766e' : '#44403c'} pointerEvents="none" data-testid="range-readout">
+              {readout}
+            </text>
           </svg>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-600" data-testid="range-legend">
             <span className="font-medium text-stone-700">바닥 띠{stale ? ' (놓으면 다시 계산해요)' : ''}:</span>
@@ -276,7 +343,7 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
             ))}
           </div>
           <p className="mt-1 text-xs text-stone-500">
-            <b>빈 곳을 끌면</b> 범위 끝이 그 자리로 와요. <b>흰 손잡이</b>로 길이·폭·각도를 하나씩 고치고, <b>초록 플레이어</b>를 끌어 서 있는 자리를 바꿔요(손잡이에 초점을 두고 방향키로도). 띠는 패턴이 시작할 때 그 자리에 서 있었다면 어떻게 피하는지예요.
+            <b>빈 곳을 끌면</b> 끈 상자가 그대로 범위가 돼요(찌르기·범위. 휘두르기·돌진·탄막은 끈 곳까지 닿게). <b>범위 안을 잡고</b> 끌면 옮겨지고(범위 위에서 새로 그리려면 Shift를 누른 채), <b>흰 손잡이</b>로 변·반지름·각도를 하나씩 맞춰요(초점을 두고 방향키로 1px씩). 가는 선은 50px 눈금 — 아래 숫자는 보스 앞 거리, 왼쪽 숫자는 바닥에서 높이예요. <b>초록 플레이어</b>를 끌면 서 있는 자리가 바뀌고, 범위는 플레이어 쪽으로 나가요. 띠는 패턴이 시작할 때 그 자리에 서 있었다면 어떻게 피하는지예요.
           </p>
         </div>
 
@@ -300,10 +367,29 @@ function RangeEditor({ boss, pattern, settings, onChange }: { boss: BossLike; pa
               </Select>
             </label>
           </div>
-          <div>
-            <div className="mb-1 text-xs font-medium text-stone-700">{SHAPE_LABELS[pattern.shape]} 값</div>
-            <ShapeParamFields pattern={pattern} onChange={(params) => onChange({ params })} className="grid grid-cols-2 gap-2" />
-          </div>
+          {fields && (
+            <div data-testid="range-box-fields">
+              <div className="mb-1 text-xs font-medium text-stone-700">보스 기준 범위 (숫자로 정확하게)</div>
+              <div className="grid grid-cols-2 gap-2">
+                <NumberField label="보스 앞 시작" unit="px" min={pattern.shape === 'thrust' ? 0 : -100000} value={fields.near} onChange={(n) => setField('near', n)} />
+                <NumberField label="보스 앞 끝" unit="px" min={-100000} value={fields.far} onChange={(n) => setField('far', n)} />
+                {pattern.shape === 'thrust' && <NumberField label="아래 (바닥에서)" unit="px" value={fields.bottom} onChange={(n) => setField('bottom', n)} />}
+                <NumberField label="위 (바닥에서)" unit="px" value={fields.top} onChange={(n) => setField('top', n)} />
+              </div>
+              {pattern.shape === 'area' && <p className="mt-1 text-[11px] text-stone-500">범위는 바닥에서 솟아요. 음수(-)는 보스 몸 쪽·뒤예요.</p>}
+            </div>
+          )}
+          {fields ? (
+            <details>
+              <summary className="cursor-pointer text-xs font-medium text-stone-600">{SHAPE_LABELS[pattern.shape]} 값 그대로 보기</summary>
+              <ShapeParamFields pattern={shown} onChange={(params) => onChange({ params })} className="mt-2 grid grid-cols-2 gap-2" />
+            </details>
+          ) : (
+            <div>
+              <div className="mb-1 text-xs font-medium text-stone-700">{SHAPE_LABELS[pattern.shape]} 값</div>
+              <ShapeParamFields pattern={shown} onChange={(params) => onChange({ params })} className="grid grid-cols-2 gap-2" />
+            </div>
+          )}
         </div>
       </div>
 

@@ -2,7 +2,7 @@
 // 정지 화면에서 손잡이를 끌어 모양별 값을 바꾸고, 바닥 자리마다 '피할 수 있나'를 계산한다.
 // 순수 함수만 있고 React·Dexie를 import하지 않는다. 좌표는 sim.ts와 같다(x 오른쪽, y 바닥에서 위로).
 import type { Boss, Pattern } from '../../db/types';
-import { patternPressure, withMark, type PatternWarning, type PressureSettings, type PressureTerms } from './pressure';
+import { DEFAULT_PARAMS, patternPressure, withMark, type PatternWarning, type PressureSettings, type PressureTerms } from './pressure';
 import {
   ARC_Y,
   BOSS_H,
@@ -30,7 +30,6 @@ import {
 type BossLike = Pick<Boss, 'arena' | 'player'>;
 export type Point = { x: number; y: number };
 
-const round5 = (v: number) => Math.round(v / 5) * 5;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const deg = (rad: number) => (rad * 180) / Math.PI;
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -70,50 +69,153 @@ export function rangeDrawing(p: Pattern, ctx: SimContext, snap: Snapshot): Range
   return { zones, paths: [], dashEndX: p.shape === 'dash' ? bx + num(p, 'distance', 300) * snap.facing : undefined };
 }
 
-// ───────────── 손잡이 ─────────────
+// ───────────── 실제로 쓰는 값 ─────────────
 
-export type HandleKey = 'length' | 'width' | 'radius' | 'angle' | 'size' | 'distance' | 'dashWidth' | 'direction' | 'spread';
-export type RangeHandle = { key: HandleKey; x: number; y: number; label: string };
 type Params = Pattern['params'];
 
-const HANDLE_REACH = 130;
+/**
+ * 2026-12-01에 생긴 값(찌르기 offset·centerY, 휘두르기 tiltDeg·centerY, 범위 shift·height, 돌진 height)이 없는
+ * 예전 패턴은 시뮬레이션이 예전 모양 그대로 쓴다. 그 값을 채운 모양별 값 전체.
+ */
+const LEGACY: Partial<Record<Pattern['shape'], (p: Pattern) => Params>> = {
+  arc: () => ({ tiltDeg: 0, centerY: ARC_Y }),
+  thrust: () => ({ offset: 0, centerY: THRUST_Y }),
+  area: (p) => ({ shift: 0, height: num(p, 'size', 160) * 0.8 }),
+  dash: () => ({ height: BOSS_H }),
+};
+
+export function effectiveParams(p: Pattern): Params {
+  return { ...DEFAULT_PARAMS[p.shape], ...(LEGACY[p.shape]?.(p) ?? {}), ...p.params };
+}
+
+// ───────────── 손잡이 · 끌기 ─────────────
+
+export type HandleKey = 'left' | 'right' | 'top' | 'bottom' | 'radius' | 'angle' | 'size' | 'distance' | 'dashWidth' | 'direction' | 'spread';
+export type RangeHandle = { key: HandleKey; x: number; y: number; label: string };
+
+/** 끌기 단위(px). 0이면 맞추지 않음. 각도는 1px 단위면 1°, 아니면 5° */
+const snapTo = (v: number, unit: number) => {
+  const r = unit > 0 ? Math.round(v / unit) * unit : v;
+  return Math.round(r * 1000) / 1000 + 0; // −0 → 0
+};
+const angleUnit = (unit: number) => (unit > 0 && unit <= 1 ? 1 : unit > 0 ? 5 : 0);
+
+/** 직사각형 범위의 네 변 (아레나 좌표) */
+export type Box = { xl: number; xr: number; yb: number; yt: number };
+
+const frontOf = (ctx: SimContext, snap: Snapshot) => ctx.bossHomeX + (snap.facing * BOSS_W) / 2;
+const areaAnchor = (p: Pattern, ctx: SimContext, snap: Snapshot) => (str(p, 'at', 'player') === 'player' ? snap.targetX : ctx.bossHomeX);
+const isRectArea = (p: Pattern) => p.shape === 'area' && str(p, 'form', 'rect') !== 'circle';
+
+/** 찌르기·사각 범위의 상자. 다른 모양은 null */
+export function rangeBox(p: Pattern, ctx: SimContext, snap: Snapshot): Box | null {
+  const e = effectiveParams(p);
+  const f = snap.facing;
+  if (p.shape === 'thrust') {
+    const front = frontOf(ctx, snap);
+    const off = Number(e.offset);
+    const len = Number(e.length);
+    const w = Number(e.width);
+    const cy = Number(e.centerY);
+    const a = front + f * off;
+    const b = front + f * (off + len);
+    return { xl: Math.min(a, b), xr: Math.max(a, b), yb: cy - w / 2, yt: cy + w / 2 };
+  }
+  if (isRectArea(p)) {
+    const cx = areaAnchor(p, ctx, snap) + f * Number(e.shift);
+    const size = Number(e.size);
+    return { xl: cx - size / 2, xr: cx + size / 2, yb: 0, yt: Number(e.height) };
+  }
+  return null;
+}
+
+const fix = (v: number) => Math.round(v * 1000) / 1000 + 0;
+
+/** 상자 → 모양별 값 (찌르기·사각 범위). 맞추기는 하지 않는다(부르는 쪽에서). 사각 범위는 바닥에서 솟으므로 아랫변은 늘 0 */
+export function boxToParams(p: Pattern, b: Box, ctx: SimContext, snap: Snapshot, minSize = 1): Params {
+  const e = effectiveParams(p);
+  const f = snap.facing;
+  if (p.shape === 'thrust') {
+    const front = frontOf(ctx, snap);
+    const d = (x: number) => f * (x - front);
+    const near = fix(Math.max(0, Math.min(d(b.xl), d(b.xr))));
+    const far = fix(Math.max(near + minSize, Math.max(d(b.xl), d(b.xr))));
+    const yb = fix(Math.max(0, Math.min(b.yb, b.yt)));
+    const yt = fix(Math.max(yb + minSize, Math.max(b.yb, b.yt)));
+    return { ...e, offset: near, length: fix(far - near), width: fix(yt - yb), centerY: fix((yb + yt) / 2) };
+  }
+  if (p.shape === 'area') {
+    const anchor = areaAnchor(p, ctx, snap);
+    const l = fix(Math.min(b.xl, b.xr) - anchor);
+    const r = fix(Math.max(l + minSize, Math.max(b.xl, b.xr) - anchor));
+    const next: Params = { ...e, size: fix(r - l), shift: fix(f * ((l + r) / 2)) };
+    if (isRectArea(p)) next.height = fix(Math.max(minSize, b.yb, b.yt));
+    return next;
+  }
+  return e;
+}
+
+/** 가로 위치를 끌기 단위에 맞춘다: 찌르기는 보스 앞에서 잰 거리, 범위는 기준(보스·플레이어)에서 잰 거리로 */
+function snapXFn(p: Pattern, ctx: SimContext, snap: Snapshot, unit: number): (x: number) => number {
+  if (p.shape === 'thrust') {
+    const front = frontOf(ctx, snap);
+    const f = snap.facing;
+    return (x) => front + f * snapTo(f * (x - front), unit);
+  }
+  const anchor = areaAnchor(p, ctx, snap);
+  return (x) => anchor + snapTo(x - anchor, unit);
+}
+
+/** 휘두르기: 가운데 방향(라디안)과 보는 쪽 */
+function arcFrame(p: Pattern, snap: Snapshot) {
+  const e = effectiveParams(p);
+  const dir = str(p, 'direction', 'player') === 'player' ? snap.facing : -1;
+  const tilt = rad(Number(e.tiltDeg));
+  return { e, dir, mid: dir > 0 ? tilt : Math.PI - tilt, cy: Number(e.centerY), r: Number(e.radius), half: rad(Number(e.angleDeg) / 2) };
+}
 
 /** 모양별 손잡이 위치 */
 export function rangeHandles(p: Pattern, ctx: SimContext, snap: Snapshot): RangeHandle[] {
   const f = snap.facing;
   const bx = ctx.bossHomeX;
+  const e = effectiveParams(p);
   switch (p.shape) {
-    case 'thrust': {
-      const front = bx + (f * BOSS_W) / 2;
-      const len = num(p, 'length', 220);
-      const w = num(p, 'width', 40);
-      return [
-        { key: 'length', x: front + f * len, y: THRUST_Y, label: '찌르기 길이' },
-        { key: 'width', x: front + (f * len) / 2, y: THRUST_Y + w / 2, label: '찌르기 폭' },
+    case 'thrust':
+    case 'area': {
+      const b = rangeBox(p, ctx, snap);
+      const name = p.shape === 'thrust' ? '찌르기' : '범위';
+      if (!b) {
+        // 둥근 범위
+        const cx = areaAnchor(p, ctx, snap) + f * Number(e.shift);
+        const r = Number(e.size) / 2;
+        return [{ key: 'size', x: cx + r * Math.SQRT1_2, y: r * Math.SQRT1_2, label: '범위 크기' }];
+      }
+      const mx = (b.xl + b.xr) / 2;
+      const my = (b.yb + b.yt) / 2;
+      const out: RangeHandle[] = [
+        { key: 'left', x: b.xl, y: my, label: `${name} 왼쪽 끝` },
+        { key: 'right', x: b.xr, y: my, label: `${name} 오른쪽 끝` },
+        { key: 'top', x: mx, y: b.yt, label: `${name} 윗변` },
       ];
+      if (p.shape === 'thrust') out.push({ key: 'bottom', x: mx, y: b.yb, label: `${name} 아랫변` });
+      return out;
     }
     case 'arc': {
-      const dir = str(p, 'direction', 'player') === 'player' ? f : -1;
-      const mid = dir > 0 ? 0 : Math.PI;
-      const r = num(p, 'radius', 140);
-      const edge = mid + dir * rad(num(p, 'angleDeg', 120) / 2); // 위쪽 가장자리
+      const a = arcFrame(p, snap);
+      const edge = a.mid + a.dir * a.half; // 위쪽 가장자리
       return [
-        { key: 'radius', x: bx + dir * r, y: ARC_Y, label: '휘두르기 반지름' },
-        { key: 'angle', x: bx + Math.cos(edge) * r, y: ARC_Y + Math.sin(edge) * r, label: '휘두르기 각도' },
+        { key: 'radius', x: bx + Math.cos(a.mid) * a.r, y: a.cy + Math.sin(a.mid) * a.r, label: '휘두르기 반지름·기울기' },
+        { key: 'angle', x: bx + Math.cos(edge) * a.r, y: a.cy + Math.sin(edge) * a.r, label: '휘두르기 각도' },
       ];
     }
-    case 'area': {
-      const size = num(p, 'size', 160);
-      const cx = str(p, 'at', 'player') === 'player' ? snap.targetX : bx;
-      if (str(p, 'form', 'rect') === 'circle') return [{ key: 'size', x: cx + (size / 2) * Math.SQRT1_2, y: (size / 2) * Math.SQRT1_2, label: '범위 크기' }];
-      return [{ key: 'size', x: cx + size / 2, y: size * 0.8, label: '범위 크기' }];
-    }
     case 'dash': {
-      const end = bx + num(p, 'distance', 300) * f;
-      const w = num(p, 'width', BOSS_W);
+      const end = bx + Number(e.distance) * f;
+      const w = Number(e.width);
+      const h = Number(e.height);
       return [
-        { key: 'distance', x: end, y: BOSS_H / 2, label: '돌진 거리' },
-        { key: 'dashWidth', x: end + (f * w) / 2, y: BOSS_H, label: '돌진 폭' },
+        { key: 'distance', x: end, y: h / 2, label: '돌진 거리' },
+        { key: 'dashWidth', x: end + (f * w) / 2, y: h / 2, label: '돌진 폭' },
+        { key: 'top', x: end, y: h, label: '돌진 높이' },
       ];
     }
     case 'projectile': {
@@ -130,68 +232,152 @@ export function rangeHandles(p: Pattern, ctx: SimContext, snap: Snapshot): Range
   }
 }
 
-/** 손잡이 하나를 pt로 끌었을 때의 새 모양별 값 (길이는 5px, 각도는 5° 단위) */
-export function dragHandle(p: Pattern, key: HandleKey, pt: Point, ctx: SimContext, snap: Snapshot): Params {
+const HANDLE_REACH = 130;
+
+/** 휘두르기: pt 쪽으로 반지름과 기울기 */
+function arcPoint(p: Pattern, pt: Point, ctx: SimContext, snap: Snapshot, unit: number): Params {
+  const a = arcFrame(p, snap);
+  const dx = pt.x - ctx.bossHomeX;
+  const dy = pt.y - a.cy;
+  const tilt = deg(a.dir > 0 ? Math.atan2(dy, dx) : Math.atan2(dy, -dx));
+  return { ...a.e, radius: Math.max(Math.max(unit, 1), snapTo(Math.hypot(dx, dy), unit)), tiltDeg: clamp(snapTo(tilt, angleUnit(unit)), -90, 90) };
+}
+
+/** 손잡이 하나를 pt로 끌었을 때의 새 모양별 값 (unit: 끌기 단위 px) */
+export function dragHandle(p: Pattern, key: HandleKey, pt: Point, ctx: SimContext, snap: Snapshot, unit = 5): Params {
   const f = snap.facing;
   const bx = ctx.bossHomeX;
-  const next: Params = { ...p.params };
+  const e = effectiveParams(p);
+  const u = Math.max(unit, 1);
+  const au = angleUnit(unit);
+  const box = rangeBox(p, ctx, snap);
+  if (box && (key === 'left' || key === 'right' || key === 'top' || key === 'bottom')) {
+    // 끄는 변만 단위에 맞추고 나머지 변은 그대로 둔다
+    const sx = snapXFn(p, ctx, snap, unit);
+    const b = { ...box };
+    if (key === 'left') b.xl = Math.min(sx(pt.x), b.xr - u);
+    if (key === 'right') b.xr = Math.max(sx(pt.x), b.xl + u);
+    if (key === 'top') b.yt = Math.max(snapTo(pt.y, unit), b.yb + u);
+    if (key === 'bottom') b.yb = clamp(snapTo(pt.y, unit), 0, b.yt - u);
+    return boxToParams(p, b, ctx, snap, u);
+  }
   switch (key) {
-    case 'length':
-      next.length = Math.max(10, round5(f * (pt.x - (bx + (f * BOSS_W) / 2))));
-      break;
-    case 'width':
-      next.width = Math.max(5, round5(2 * Math.abs(pt.y - THRUST_Y)));
-      break;
     case 'radius':
-      next.radius = Math.max(10, round5(Math.hypot(pt.x - bx, pt.y - ARC_Y)));
-      break;
+      return arcPoint(p, pt, ctx, snap, unit);
     case 'angle': {
-      const dir = str(p, 'direction', 'player') === 'player' ? f : -1;
-      const mid = dir > 0 ? 0 : Math.PI;
-      next.angleDeg = clamp(round5(2 * deg(angleDiff(Math.atan2(pt.y - ARC_Y, pt.x - bx), mid))), 10, 360);
-      break;
+      const a = arcFrame(p, snap);
+      return { ...e, angleDeg: clamp(snapTo(2 * deg(angleDiff(Math.atan2(pt.y - a.cy, pt.x - bx), a.mid)), au), Math.max(au, 1), 360) };
     }
     case 'size': {
-      const cx = str(p, 'at', 'player') === 'player' ? snap.targetX : bx;
-      const size = str(p, 'form', 'rect') === 'circle' ? 2 * Math.hypot(pt.x - cx, Math.max(0, pt.y)) : Math.max(2 * Math.abs(pt.x - cx), Math.max(0, pt.y) / 0.8);
-      next.size = Math.max(10, round5(size));
-      break;
+      const cx = areaAnchor(p, ctx, snap) + f * Number(e.shift);
+      return { ...e, size: Math.max(u, snapTo(2 * Math.hypot(pt.x - cx, Math.max(0, pt.y)), unit)) };
     }
     case 'distance':
-      next.distance = Math.max(0, round5(f * (pt.x - bx)));
-      break;
+      return { ...e, distance: Math.max(0, snapTo(f * (pt.x - bx), unit)) };
     case 'dashWidth':
-      next.width = Math.max(10, round5(2 * Math.abs(pt.x - (bx + num(p, 'distance', 300) * f))));
-      break;
+      return { ...e, width: Math.max(u, snapTo(2 * Math.abs(pt.x - (bx + Number(e.distance) * f)), unit)) };
+    case 'top':
+      // 돌진 높이 (찌르기·사각 범위는 위에서 처리)
+      return p.shape === 'dash' ? { ...e, height: Math.max(u, snapTo(pt.y, unit)) } : e;
     case 'direction':
-      next.angleDeg = norm360(round5(deg(Math.atan2(pt.y - MUZZLE_Y, pt.x - bx))));
-      break;
+      return { ...e, angleDeg: norm360(snapTo(deg(Math.atan2(pt.y - MUZZLE_Y, pt.x - bx)), au)) };
     case 'spread': {
       const a = Math.atan2(pt.y - MUZZLE_Y, pt.x - bx);
       const aim = str(p, 'aim', 'player');
-      if (aim === 'spiral') next.spreadDeg = norm360(round5(deg(a) - num(p, 'angleDeg', 180)));
-      else next.spreadDeg = clamp(round5(2 * deg(angleDiff(a, aim === 'player' ? snap.aim : rad(num(p, 'angleDeg', 180))))), 0, 360);
-      break;
+      if (aim === 'spiral') return { ...e, spreadDeg: norm360(snapTo(deg(a) - num(p, 'angleDeg', 180), au)) };
+      return { ...e, spreadDeg: clamp(snapTo(2 * deg(angleDiff(a, aim === 'player' ? snap.aim : rad(num(p, 'angleDeg', 180)))), au), 0, 360) };
     }
+    default:
+      return e;
   }
-  return next;
 }
 
-/** 빈 곳을 끌어 그리기: 범위 끝이 pt로 온다. 손잡이가 정하는 값 가운데 '크기'에 해당하는 것을 바꾼다 */
-export function drawTo(p: Pattern, pt: Point, ctx: SimContext, snap: Snapshot): Params {
-  switch (p.shape) {
-    case 'thrust':
-      return { ...dragHandle(p, 'length', pt, ctx, snap), width: dragHandle(p, 'width', pt, ctx, snap).width };
-    case 'arc':
-      return dragHandle(p, 'radius', pt, ctx, snap);
-    case 'area':
-      return dragHandle(p, 'size', pt, ctx, snap);
-    case 'dash':
-      return dragHandle(p, 'distance', pt, ctx, snap);
-    case 'projectile':
-      if (str(p, 'aim', 'player') !== 'player') return dragHandle(p, 'direction', pt, ctx, snap);
-      return Math.floor(num(p, 'count', 1)) > 1 ? dragHandle(p, 'spread', pt, ctx, snap) : { ...p.params };
+/**
+ * 빈 곳을 from에서 to까지 끌어 그리기.
+ * 찌르기·사각 범위: 끈 상자 그대로가 범위가 된다(사각 범위는 바닥에서 솟으므로 윗변만). 둥근 범위: 상자 폭이 지름.
+ * 휘두르기: to까지 닿게(반지름·기울기). 돌진: to까지 돌진, 높이는 상자 윗변. 탄막: to 쪽으로(조준 player면 퍼짐).
+ */
+export function drawBox(p: Pattern, from: Point, to: Point, ctx: SimContext, snap: Snapshot, unit = 5): Params {
+  const e = effectiveParams(p);
+  const f = snap.facing;
+  const u = Math.max(unit, 1);
+  const b: Box = { xl: Math.min(from.x, to.x), xr: Math.max(from.x, to.x), yb: Math.min(from.y, to.y), yt: Math.max(from.y, to.y) };
+  if (p.shape === 'thrust' || p.shape === 'area') {
+    const sx = snapXFn(p, ctx, snap, unit);
+    const s: Box = { xl: sx(b.xl), xr: sx(b.xr), yb: snapTo(b.yb, unit), yt: snapTo(b.yt, unit) };
+    return boxToParams(p, isRectArea(p) || p.shape === 'thrust' ? s : { ...s, yb: 0, yt: 0 }, ctx, snap, u);
   }
+  switch (p.shape) {
+    case 'arc':
+      return arcPoint(p, to, ctx, snap, unit);
+    case 'dash':
+      return { ...e, distance: Math.max(0, snapTo(f * (to.x - ctx.bossHomeX), unit)), height: Math.max(Math.max(unit, 1), snapTo(b.yt, unit)) };
+    case 'projectile':
+      if (str(p, 'aim', 'player') !== 'player') return dragHandle(p, 'direction', to, ctx, snap, unit);
+      return Math.floor(num(p, 'count', 1)) > 1 ? dragHandle(p, 'spread', to, ctx, snap, unit) : e;
+  }
+}
+
+/** 범위 안을 잡고 끌어 옮기기 (start: 끌기 시작할 때의 패턴, delta: 누른 곳에서 움직인 거리). 찌르기·범위는 상자째, 휘두르기는 중심 높이만 */
+export function moveRange(start: Pattern, delta: Point, ctx: SimContext, snap: Snapshot, unit = 5): Params {
+  const e = effectiveParams(start);
+  const b = rangeBox(start, ctx, snap);
+  // 움직인 거리를 단위에 맞춘다 (크기는 그대로). 범위는 바닥에서 솟으므로 가로로만
+  const dx = snapTo(delta.x, unit);
+  const dy = start.shape === 'area' ? 0 : snapTo(delta.y, unit);
+  if (b) return boxToParams(start, { xl: b.xl + dx, xr: b.xr + dx, yb: b.yb + dy, yt: b.yt + dy }, ctx, snap, Math.max(unit, 1));
+  if (start.shape === 'area') {
+    // 둥근 범위: 가로로만
+    const u = Math.max(unit, 1);
+    return { ...e, shift: snapTo(Number(e.shift) + snap.facing * delta.x, u) };
+  }
+  if (start.shape === 'arc') return { ...e, centerY: Math.max(0, snapTo(Number(e.centerY) + delta.y, unit)) };
+  return e;
+}
+
+/** 잡고 옮길 수 있는 모양인가 */
+export const movable = (p: Pattern) => p.shape === 'thrust' || p.shape === 'area' || p.shape === 'arc';
+
+// ───────────── 보스 기준 숫자 (찌르기·보스 위치 사각 범위) ─────────────
+
+/** 보스 몸 앞쪽에서 보는 방향으로 잰 거리(−는 보스 쪽·뒤)와 바닥에서 높이 */
+export type BoxFields = { near: number; far: number; bottom: number; top: number };
+
+export function boxFields(p: Pattern, ctx: SimContext, snap: Snapshot): BoxFields | null {
+  if (p.shape === 'area' && str(p, 'at', 'player') === 'player') return null;
+  const b = rangeBox(p, ctx, snap);
+  if (!b) return null;
+  const front = frontOf(ctx, snap);
+  const d = (x: number) => Math.round(snap.facing * (x - front) * 1000) / 1000;
+  return { near: Math.min(d(b.xl), d(b.xr)), far: Math.max(d(b.xl), d(b.xr)), bottom: b.yb, top: b.yt };
+}
+
+/** 숫자로 넣은 보스 기준 범위 → 모양별 값 (맞추지 않고 그대로) */
+export function fieldsToParams(p: Pattern, v: BoxFields, ctx: SimContext, snap: Snapshot): Params {
+  const front = frontOf(ctx, snap);
+  const x = (d: number) => front + snap.facing * d;
+  return boxToParams(p, { xl: x(v.near), xr: x(v.far), yb: v.bottom, yt: v.top }, ctx, snap, 1);
+}
+
+// ───────────── 지금 범위를 글로 ─────────────
+
+/** 정지 화면 위에 띄우는 한 줄: '보스 앞 0~220px · 높이 28~68px' (탄막은 방향·퍼짐) */
+export function rangeReadout(p: Pattern, ctx: SimContext, snap: Snapshot): string {
+  if (p.shape === 'projectile') {
+    const aim = str(p, 'aim', 'player');
+    const base = aim === 'player' ? `플레이어 조준` : `방향 ${Math.round(num(p, 'angleDeg', 180))}°`;
+    return `${base} · 퍼짐 ${Math.round(num(p, 'spreadDeg', 0))}° · 탄 ${Math.floor(num(p, 'count', 1))}개`;
+  }
+  let b: RangeBounds | null = null;
+  for (const s of rangeDrawing(p, ctx, snap).zones) {
+    const x = shapeBox(s);
+    if (x) b = b ? { x1: Math.min(b.x1, x.x1), x2: Math.max(b.x2, x.x2), y1: Math.min(b.y1, x.y1), y2: Math.max(b.y2, x.y2) } : x;
+  }
+  if (!b) return '';
+  const y1 = Math.max(0, b.y1);
+  const r = (v: number) => Math.round(v * 10) / 10;
+  const extra = p.shape === 'arc' ? ` · 각도 ${r(num(p, 'angleDeg', 120))}° · 기울기 ${r(Number(effectiveParams(p).tiltDeg))}°` : '';
+  return `${describeExtent(b.x1, b.x2, ctx)} · 높이 ${r(y1)}~${r(b.y2)}px${extra}`;
 }
 
 // ───────────── 분석 ─────────────
