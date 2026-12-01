@@ -206,6 +206,10 @@ export type PatternShape = 'projectile' | 'arc' | 'thrust' | 'area' | 'dash';
 export const PATTERN_SHAPES: PatternShape[] = ['projectile', 'arc', 'thrust', 'area', 'dash'];
 export type PatternCounter = '회피' | '패링' | '방어' | '점프' | '기타';
 export const PATTERN_COUNTERS: PatternCounter[] = ['회피', '패링', '방어', '점프', '기타'];
+/** 패턴 경고 종류: 전조 짧음 · 후딜 0 · 못 피하는 자리 · 의도한 대응으로 못 피함 */
+export type PatternWarningKind = 'telegraph' | 'recovery' | 'unavoidable' | 'counter';
+export const PATTERN_WARNING_KINDS: PatternWarningKind[] = ['telegraph', 'recovery', 'unavoidable', 'counter'];
+export type WarningMark = '의도함' | '무시';
 
 export type Pattern = {
   id: string;
@@ -222,6 +226,8 @@ export type Pattern = {
   /** 패턴 전에 보스가 하는 대사 */
   line?: string;
   note?: string;
+  /** 경고 처리 (v7, 2026-12-01): 경고 종류마다 의도함·무시 */
+  warningMarks?: Partial<Record<PatternWarningKind, WarningMark>>;
 };
 
 export type Phase = {

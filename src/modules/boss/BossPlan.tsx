@@ -188,7 +188,16 @@ function PhasePages({ phase, index, boss, settings }: { phase: Phase; index: num
             </div>
           ))}
         </div>
-        {s.warnings.length > 0 && <ul className="mt-3 text-[12px] text-orange-800">{s.warnings.map((w, k) => <li key={k}>⚠ {phase.patterns.find((p) => p.id === w.patternId)?.name}: {w.message}</li>)}</ul>}
+        {s.warnings.some((w) => w.mark !== '무시') && (
+          <ul className="mt-3 text-[12px] text-orange-800">
+            {s.warnings.filter((w) => w.mark !== '무시').map((w, k) => (
+              <li key={k} className={w.mark === '의도함' ? 'text-stone-500' : ''}>
+                {w.mark === '의도함' ? '(의도함) ' : '⚠ '}
+                {phase.patterns.find((p) => p.id === w.patternId)?.name}: {w.message}
+              </li>
+            ))}
+          </ul>
+        )}
       </Page>
       <Page title={`${index + 1}. ${phase.name} — 패턴 장면 (전조 · 공격)`}>
         <div className="grid grid-cols-2 gap-x-6 gap-y-4">

@@ -211,6 +211,7 @@ export const patternSchema = z.object({
   params: z.record(z.string(), z.union([z.number(), z.string()])),
   line: z.string().optional(),
   note: z.string().optional(),
+  warningMarks: z.partialRecord(z.enum(['telegraph', 'recovery', 'unavoidable', 'counter']), z.enum(['의도함', '무시'])).optional(),
 });
 
 export const phaseSchema = z.object({

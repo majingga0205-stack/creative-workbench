@@ -1,28 +1,29 @@
-// 보스 편집: 보스 정보, 긴장도 곡선, 페이즈 카드(끌어서 순서·복제), 패턴 타이밍 편집, 30초 타임라인
+// 보스 편집: 보스 정보, 긴장도 곡선, 페이즈 카드(끌어서 순서·복제), 패턴 타이밍 편집, 30초 타임라인, 범위 편집 · 분석
 import { useMemo, useState } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   DEFAULT_PARAMS,
-  PARAM_CHOICES,
-  PARAM_LABELS,
   SHAPE_LABELS,
   buildTimeline,
   duplicatePhase,
   newPattern,
   newPhase,
+  openWarnings,
   patternWarnings,
   phaseSummary,
   reorderPhases,
+  setWarningMark,
   tensionCurve,
   type PressureSettings,
 } from '../../core/boss';
 import { deleteBoss, newId, saveBoss } from '../../db/repo';
-import { PATTERN_COUNTERS, PATTERN_SHAPES, type Boss, type Character, type Pattern, type PatternShape, type Phase } from '../../db/types';
+import { PATTERN_COUNTERS, PATTERN_SHAPES, type Boss, type Character, type Pattern, type PatternShape, type PatternWarningKind, type Phase, type WarningMark } from '../../db/types';
 import { confirmDialog, toast } from '../../shared/dialogs';
 import { useAutosave } from '../../shared/useAutosave';
 import { Badge, Button, Card, Field, Input, SaveStatus, Select, TextArea } from '../../shared/ui';
 import { C, ChartBox, LegendDot, TooltipBox, axisProps } from '../serial/charts';
-import { NumberField, SEGMENT_STYLE, Timeline, TimingBar } from './parts';
+import { NumberField, SEGMENT_STYLE, ShapeParamFields, Timeline, TimingBar, WarningList } from './parts';
+import { RangeCard } from './RangeCard';
 import { useUI } from '../../store/ui';
 import { PreviewCard } from './Preview';
 import { BossPlan } from './BossPlan';
@@ -130,7 +131,16 @@ export function BossEditor({ boss, characters, settings, workTitle, onDeleted }:
       </div>
 
       {selPhase && <PatternEditor key={selPhase.id} phase={selPhase} settings={settings} onChange={(patch) => updPhase(selPhase.id, patch)} />}
-      {selPhase && <PreviewCard boss={b} phase={selPhase} />}
+      {selPhase && <RangeCard key={`range-${selPhase.id}`} boss={b} phase={selPhase} settings={settings} onChange={(patch) => updPhase(selPhase.id, patch)} />}
+      {selPhase && (
+        <PreviewCard
+          boss={b}
+          phase={selPhase}
+          onMark={(patternId: string, kind: PatternWarningKind, mark: WarningMark | undefined) =>
+            updPhase(selPhase.id, { patterns: selPhase.patterns.map((p) => (p.id === patternId ? { ...p, ...setWarningMark(p, kind, mark) } : p)) })
+          }
+        />
+      )}
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="primary" onClick={() => setPlanOpen(true)}>{inArtifactView() ? '기획서 보기' : '기획서 보기 · 인쇄'}</Button>
@@ -315,7 +325,7 @@ function PhaseCard({
         <span>패턴 {s.patternCount}개</span>
         <span>평균 후딜 {s.avgRecoveryMs === null ? '—' : `${Math.round(s.avgRecoveryMs)}ms`}</span>
         <span>압박도 <b className="text-stone-800">{s.pressure === null ? '—' : s.pressure.toFixed(1)}</b></span>
-        {s.warnings.length > 0 && <Badge tone="amber">⚠ 경고 {s.warnings.length}</Badge>}
+        {openWarnings(s.warnings).length > 0 && <Badge tone="amber">⚠ 경고 {openWarnings(s.warnings).length}</Badge>}
       </div>
     </section>
   );
@@ -389,27 +399,10 @@ function PatternEditor({ phase, settings, onChange }: { phase: Phase; settings: 
                 <NumberField label="쿨다운" unit="ms" value={p.cooldownMs} onChange={(n) => upd(p.id, { cooldownMs: n })} />
               </div>
               <details className="mt-2">
-                <summary className="cursor-pointer text-xs text-stone-500">{SHAPE_LABELS[p.shape]} 값 (8단계 미리보기에 씀)</summary>
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {Object.entries(p.params).map(([k, v]) =>
-                    PARAM_CHOICES[k] ? (
-                      <label key={k} className="block">
-                        <span className="mb-0.5 block text-[11px] text-stone-500">{PARAM_LABELS[k] ?? k}</span>
-                        <Select aria-label={PARAM_LABELS[k] ?? k} className="!py-1" value={String(v)} onChange={(e) => upd(p.id, { params: { ...p.params, [k]: e.target.value } })}>
-                          {PARAM_CHOICES[k].map((c) => <option key={c}>{c}</option>)}
-                        </Select>
-                      </label>
-                    ) : (
-                      <NumberField key={k} label={PARAM_LABELS[k] ?? k} min={-100000} value={Number(v)} onChange={(n) => upd(p.id, { params: { ...p.params, [k]: n } })} />
-                    ),
-                  )}
-                </div>
+                <summary className="cursor-pointer text-xs text-stone-500">{SHAPE_LABELS[p.shape]} 값 (미리보기·범위 분석에 씀 — 아래 '범위 편집 · 분석'에서 끌어서도 고쳐요)</summary>
+                <ShapeParamFields pattern={p} onChange={(params) => upd(p.id, { params })} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" />
               </details>
-              {warns.length > 0 && (
-                <ul className="mt-2 space-y-0.5 text-xs text-orange-800">
-                  {warns.map((w) => <li key={w.kind}>⚠ {w.message}</li>)}
-                </ul>
-              )}
+              <WarningList warnings={warns} onMark={(kind, mark) => upd(p.id, setWarningMark(p, kind, mark))} />
             </div>
           );
         })}

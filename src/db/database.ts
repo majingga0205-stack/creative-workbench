@@ -62,6 +62,8 @@ export class WorkbenchDB extends Dexie {
       });
     // v6 (7단계): 보스 페이즈 설계 보드. 보스(작품별, 페이즈·패턴을 안에 담음). 새 테이블만 더한다.
     this.version(6).stores({ bosses: 'id, workId, updatedAt' });
+    // v7 (2026-12-01): 보스 패턴에 경고 처리(warningMarks, 선택 항목). 색인은 그대로라 기존 데이터 변환이 없다.
+    this.version(7).stores({});
     // 새로 만든 DB에도 시드를 넣는다
     this.on('populate', async (tx) => {
       await tx.table('lintEntries').bulkAdd(LINT_SEED);

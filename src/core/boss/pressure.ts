@@ -1,5 +1,5 @@
 // 보스 페이즈 압박도·요약·경고·타임라인·곡선 (SPEC 모듈 E). 순수 함수, React·Dexie를 import하지 않는다.
-import type { Boss, Pattern, PatternShape, Phase } from '../../db/types';
+import type { Boss, Pattern, PatternShape, PatternWarningKind, Phase, WarningMark } from '../../db/types';
 
 /** 설정 화면에서 바꾸는 압박도 가중치와 기준값 */
 export type PressureSettings = {
@@ -55,6 +55,15 @@ export function weightedPatterns(phase: Pick<Phase, 'patterns' | 'sequence'>): {
 
 export type PhasePressure = { terms: PressureTerms; pressure: number };
 
+/** 패턴 하나만 본 압박도 (0~10) */
+export function patternPressure(p: Pattern, playerMaxHp: number, settings?: Partial<PressureSettings>): PhasePressure {
+  const s = resolvePressure(settings);
+  const terms = patternTerms(p, playerMaxHp, s);
+  const w = s.weights;
+  const pressure = 10 * (w.D * terms.D + w.R * terms.R + w.H * terms.H + w.P * terms.P);
+  return { terms, pressure: Math.min(10, Math.max(0, pressure)) };
+}
+
 /**
  * 압박도 = 10 (wD·D + wR·R + wH·H + wP·P). 각 항은 시퀀스 비중으로 가중 평균한 패턴 값(0~1).
  * 패턴이 없으면 null.
@@ -71,14 +80,32 @@ export function phasePressure(phase: Pick<Phase, 'patterns' | 'sequence'>, playe
   return { terms, pressure: Math.min(10, Math.max(0, pressure)) };
 }
 
-export type PatternWarning = { patternId: string; kind: 'telegraph' | 'recovery'; message: string };
+/** 경고 하나. mark가 있으면 사용자가 처리한 것(의도함·무시) */
+export type PatternWarning = { patternId: string; kind: PatternWarningKind; message: string; mark?: WarningMark };
+
+/** 패턴에 저장된 처리(의도함·무시)를 경고에 붙인다 */
+export function withMark(p: Pattern, w: Omit<PatternWarning, 'mark'>): PatternWarning {
+  const mark = p.warningMarks?.[w.kind];
+  return mark ? { ...w, mark } : { ...w };
+}
+
+/** 아직 처리하지 않은 경고 */
+export const openWarnings = (ws: PatternWarning[]) => ws.filter((w) => !w.mark);
+
+/** 경고 처리 바꾸기: mark가 없으면 처리를 지운다(되돌리기) */
+export function setWarningMark(p: Pattern, kind: PatternWarningKind, mark: WarningMark | undefined): Pick<Pattern, 'warningMarks'> {
+  const next = { ...p.warningMarks };
+  if (mark) next[kind] = mark;
+  else delete next[kind];
+  return { warningMarks: Object.keys(next).length ? next : undefined };
+}
 
 /** 경고: 전조가 기준보다 짧으면 반응하기 어려움, 후딜 0이면 반격 기회 없음 */
 export function patternWarnings(p: Pattern, settings?: Partial<PressureSettings>): PatternWarning[] {
   const s = resolvePressure(settings);
   const out: PatternWarning[] = [];
-  if (p.telegraphMs < s.telegraphWarnMs) out.push({ patternId: p.id, kind: 'telegraph', message: `전조 ${p.telegraphMs}ms — ${s.telegraphWarnMs}ms 미만이라 반응하기 어려워요` });
-  if (p.recoveryMs <= 0) out.push({ patternId: p.id, kind: 'recovery', message: '후딜 0 — 반격 기회가 없어요' });
+  if (p.telegraphMs < s.telegraphWarnMs) out.push(withMark(p, { patternId: p.id, kind: 'telegraph', message: `전조 ${p.telegraphMs}ms — ${s.telegraphWarnMs}ms 미만이라 반응하기 어려워요` }));
+  if (p.recoveryMs <= 0) out.push(withMark(p, { patternId: p.id, kind: 'recovery', message: '후딜 0 — 반격 기회가 없어요' }));
   return out;
 }
 

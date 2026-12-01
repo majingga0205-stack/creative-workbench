@@ -8,9 +8,9 @@ export const DT = 1000 / 60;
 export const BOSS_W = 64;
 export const BOSS_H = 96;
 /** 탄·휘두르기·찌르기가 나오는 높이 (보스 몸 기준) */
-const MUZZLE_Y = BOSS_H * 0.6;
-const ARC_Y = BOSS_H * 0.55;
-const THRUST_Y = BOSS_H * 0.5;
+export const MUZZLE_Y = BOSS_H * 0.6;
+export const ARC_Y = BOSS_H * 0.55;
+export const THRUST_Y = BOSS_H * 0.5;
 
 export type Rect = { kind: 'rect'; x: number; y: number; w: number; h: number };
 export type Circle = { kind: 'circle'; cx: number; cy: number; r: number };
@@ -93,14 +93,14 @@ export function overlaps(shape: Shape, r: Rect): boolean {
 
 // ───────────── 패턴의 판정 도형 ─────────────
 
-const num = (p: Pattern, k: string, d: number) => {
+export const num = (p: Pattern, k: string, d: number) => {
   const v = Number(p.params[k]);
   return Number.isFinite(v) ? v : d;
 };
-const str = (p: Pattern, k: string, d: string) => (typeof p.params[k] === 'string' ? (p.params[k] as string) : d);
+export const str = (p: Pattern, k: string, d: string) => (typeof p.params[k] === 'string' ? (p.params[k] as string) : d);
 
 /** 탄 방향들 (라디안) */
-function bulletAngles(p: Pattern, snap: Snapshot): number[] {
+export function bulletAngles(p: Pattern, snap: Pick<Snapshot, 'aim'>): number[] {
   const count = Math.max(0, Math.floor(num(p, 'count', 1)));
   const spread = (num(p, 'spreadDeg', 0) * Math.PI) / 180;
   const fixed = (num(p, 'angleDeg', 180) * Math.PI) / 180;
@@ -227,7 +227,7 @@ export const NO_INPUT: SimInput = { left: false, right: false, jump: false, dodg
 
 export const playerRect = (p: Pick<PlayerState, 'x' | 'y'>, ctx: SimContext): Rect => ({ kind: 'rect', x: p.x - ctx.player.width / 2, y: p.y, w: ctx.player.width, h: ctx.player.height });
 
-function snapshotFor(slot: Slot, player: PlayerState, ctx: SimContext): Snapshot {
+export function snapshotFor(slot: Slot, player: Pick<PlayerState, 'x' | 'y'>, ctx: SimContext): Snapshot {
   const facing: -1 | 1 = player.x < ctx.bossHomeX ? -1 : 1;
   const aim = Math.atan2(player.y + ctx.player.height / 2 - MUZZLE_Y, player.x - ctx.bossHomeX);
   return { slot: slot.index, patternId: slot.patternId, start: slot.start, facing, targetX: player.x, aim };
@@ -349,10 +349,9 @@ export function sceneOf(state: SimState, ctx: SimContext): Scene {
 export type DodgeDistance = '가까움' | '중간' | '멀음';
 export const DODGE_GAPS: Record<DodgeDistance, number> = { 가까움: 20, 중간: 200, 멀음: 400 };
 
-export type DodgeCheck = {
-  distance: DodgeDistance;
-  /** 보스 몸 앞쪽과 플레이어 몸 사이 가로 거리 */
-  gapPx: number;
+
+/** 패턴 시작(전조 시작) 순간 플레이어가 한 자리에 서 있을 때의 판정 */
+export type SpotCheck = {
   /** 가만히 있으면 맞나 (안 맞으면 나머지는 모두 ✓) */
   hitWhenStill: boolean;
   /** ① 전조 시작부터 한쪽으로 걸어서 피할 수 있나 */
@@ -363,50 +362,114 @@ export type DodgeCheck = {
   jump: boolean;
 };
 
+export type SpotChecker = {
+  ctx: SimContext;
+  /** 플레이어 중심 x를 아레나 안으로 */
+  clampX: (x: number) => number;
+  /** 네 가지 모두 */
+  check: (x: number) => SpotCheck;
+  /** 가만히 있으면 맞나 */
+  hit: (x: number) => boolean;
+  /** 걸어서 피할 수 있나 */
+  walk: (x: number) => boolean;
+  /** 그 자리에 선 순간의 조준으로 만든 시간별 공격 판정 도형 (times[i]일 때 active[i]) */
+  frames: (x: number) => { x0: number; times: number[]; active: Shape[][] };
+};
+
 /**
- * 패턴 하나를 가까움·중간·멀음 거리에서 기하 계산으로 판정한다.
- * 패턴 시작(전조 시작) 순간 플레이어가 그 자리에 서 있다고 보고, 1/60초 간격으로 위험 범위와 겹치는지 본다.
+ * 패턴 하나를 '패턴 시작 순간 x(플레이어 중심)에 서 있을 때'로 판정하는 함수 묶음.
+ * 1/60초 간격으로 공격 판정과 겹치는지 본다. 같은 패턴으로 여러 자리를 볼 때 준비를 한 번만 한다.
  */
-export function dodgeCheck(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): DodgeCheck[] {
+export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): SpotChecker {
   const ctx = makeContext(boss, [p], { kind: 'pattern', patternId: p.id }, 1);
   const cfg = boss.player;
   const horizon = p.shape === 'projectile' ? lifetimeMs(p, ctx) : p.telegraphMs + p.activeMs;
   const times: number[] = [];
   for (let t = 0; t <= horizon; t += DT) times.push(t);
-  const front = ctx.bossHomeX - BOSS_W / 2;
+  const starts = times.filter((_, i) => i % 2 === 0);
   const clampX = (x: number) => Math.min(boss.arena.width - cfg.width / 2, Math.max(cfg.width / 2, x));
 
-  return (Object.keys(DODGE_GAPS) as DodgeDistance[]).map((distance) => {
-    const gapPx = DODGE_GAPS[distance];
-    const x0 = clampX(front - gapPx - cfg.width / 2);
-    const start: PlayerState = { x: x0, y: 0, facing: 1, jumpStart: null, dodgeStart: null, dodgeDir: -1, dodgeReadyAt: 0, hp: cfg.maxHp, hits: 0, damage: 0 };
-    const snap = snapshotFor({ index: 0, patternId: p.id, start: 0, end: 1 }, start, ctx);
-    const hitAt = (x: number, y: number, t: number) => patternHazards(p, snap, t, ctx).some((h) => h.phase === 'active' && overlaps(h.shape, playerRect({ x, y }, ctx)));
+  /** 그 자리에 선 순간의 조준으로, 시간마다 공격 판정 도형을 한 번만 만든다 */
+  const prepare = (x: number) => {
+    const x0 = clampX(x);
+    const snap = snapshotFor({ index: 0, patternId: p.id, start: 0, end: 1 }, { x: x0, y: 0 }, ctx);
+    const active = times.map((t) => patternHazards(p, snap, t, ctx).flatMap((h) => (h.phase === 'active' ? [h.shape] : [])));
+    const hitAt = (px: number, py: number, i: number) => {
+      const shapes = active[i];
+      if (!shapes.length) return false;
+      const body = playerRect({ x: px, y: py }, ctx);
+      return shapes.some((sh) => overlaps(sh, body));
+    };
+    return { x0, hitAt, active };
+  };
+  const stillHit = (x0: number, hitAt: (x: number, y: number, i: number) => boolean) => times.some((_, i) => hitAt(x0, 0, i));
+  const walkOk = (x0: number, hitAt: (x: number, y: number, i: number) => boolean) =>
+    ([-1, 1] as const).some((d) => times.every((t, i) => !hitAt(clampX(x0 + (d * cfg.speed * t) / 1000), 0, i)));
 
-    const hitWhenStill = times.some((t) => hitAt(x0, 0, t));
-    if (!hitWhenStill) return { distance, gapPx, hitWhenStill, walk: true, dodge: true, jump: true };
-
-    const walk = ([-1, 1] as const).some((d) => times.every((t) => !hitAt(clampX(x0 + (d * cfg.speed * t) / 1000), 0, t)));
-
-    const starts = times.filter((_, i) => i % 2 === 0);
+  const check = (x: number): SpotCheck => {
+    const { x0, hitAt, active } = prepare(x);
+    if (!stillHit(x0, hitAt)) return { hitWhenStill: false, walk: true, dodge: true, jump: true };
+    const walk = walkOk(x0, hitAt);
+    // 구르기·점프로 몸이 닿을 수 있는 띠와 겹치는 순간만 본다 (탄막처럼 판정이 오래 남을 때 빨라짐)
+    const reach = Math.abs(cfg.dodge.distance);
+    const band: Rect = { kind: 'rect', x: x0 - reach - cfg.width / 2, y: 0, w: 2 * reach + cfg.width, h: cfg.height + Math.max(0, cfg.jump.height) };
+    const near = times.flatMap((_, i) => (active[i].some((sh) => overlaps(sh, band)) ? [i] : []));
+    const lastNear = near.length ? times[near[near.length - 1]] : -1;
+    const useful = starts.filter((s) => s <= lastNear);
     const dodge = ([-1, 1] as const).some((d) =>
-      starts.some((s) =>
-        times.every((t) => {
+      useful.some((s) =>
+        near.every((i) => {
+          const t = times[i];
           if (t >= s && t < s + cfg.dodge.iframeMs) return true;
           const k = t < s ? 0 : Math.min(1, (t - s) / Math.max(1, cfg.dodge.durationMs));
-          return !hitAt(clampX(x0 + d * cfg.dodge.distance * k), 0, t);
+          return !hitAt(clampX(x0 + d * cfg.dodge.distance * k), 0, i);
         }),
       ),
     );
-
-    const jump = starts.some((s) =>
-      times.every((t) => {
-        const k = (t - s) / Math.max(1, cfg.jump.durationMs);
+    const jump = useful.some((s) =>
+      near.every((i) => {
+        const k = (times[i] - s) / Math.max(1, cfg.jump.durationMs);
         const y = k > 0 && k < 1 ? 4 * cfg.jump.height * k * (1 - k) : 0;
-        return !hitAt(x0, y, t);
+        return !hitAt(x0, y, i);
       }),
     );
+    return { hitWhenStill: true, walk, dodge, jump };
+  };
 
-    return { distance, gapPx, hitWhenStill, walk, dodge, jump };
+  return {
+    ctx,
+    clampX,
+    check,
+    hit: (x) => {
+      const { x0, hitAt } = prepare(x);
+      return stillHit(x0, hitAt);
+    },
+    walk: (x) => {
+      const { x0, hitAt } = prepare(x);
+      return !stillHit(x0, hitAt) || walkOk(x0, hitAt);
+    },
+    frames: (x) => {
+      const { x0, active } = prepare(x);
+      return { x0, times, active };
+    },
+  };
+}
+
+export type DodgeCheck = SpotCheck & {
+  distance: DodgeDistance;
+  /** 보스 몸 앞쪽과 플레이어 몸 사이 가로 거리 */
+  gapPx: number;
+};
+
+/**
+ * 패턴 하나를 가까움·중간·멀음 거리에서 기하 계산으로 판정한다.
+ * 패턴 시작(전조 시작) 순간 플레이어가 그 자리에 서 있다고 보고, 1/60초 간격으로 위험 범위와 겹치는지 본다.
+ */
+export function dodgeCheck(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): DodgeCheck[] {
+  const sc = spotChecker(p, boss);
+  const front = sc.ctx.bossHomeX - BOSS_W / 2;
+  return (Object.keys(DODGE_GAPS) as DodgeDistance[]).map((distance) => {
+    const gapPx = DODGE_GAPS[distance];
+    return { distance, gapPx, ...sc.check(front - gapPx - boss.player.width / 2) };
   });
 }

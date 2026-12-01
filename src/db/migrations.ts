@@ -8,7 +8,7 @@
 //      예전 백업 파일도 불러올 수 있게 한다. migrate는 순수 함수여야 하고 테스트를 붙인다.
 
 export const APP_ID = 'creative-workbench';
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /** schemaVersion이 from인 백업 파일 내용을 from+1 구조로 바꾼다. */
 export type ExportMigration = {
@@ -38,4 +38,6 @@ export const EXPORT_MIGRATIONS: ExportMigration[] = [
   { from: 4, migrate: (env) => ({ ...env, schemaVersion: 5 }) },
   // v5 → v6: 보스 테이블이 새로 생겼다. v5 파일에는 없으니 그대로 둔다.
   { from: 5, migrate: (env) => ({ ...env, schemaVersion: 6 }) },
+  // v6 → v7: 보스 패턴에 경고 처리(warningMarks, 선택 항목)가 생겼다. v6 파일의 패턴은 처리한 경고가 없는 것으로 본다.
+  { from: 6, migrate: (env) => ({ ...env, schemaVersion: 7 }) },
 ];

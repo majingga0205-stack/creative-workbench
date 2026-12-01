@@ -1,8 +1,8 @@
-// 보스 보드 화면 조각: 숫자 칸, 패턴 타이밍 막대(구간 끝 끌기), 30초 타임라인
+// 보스 보드 화면 조각: 숫자 칸, 패턴 타이밍 막대(구간 끝 끌기), 30초 타임라인, 모양별 값 칸, 경고 목록(의도함·무시)
 import { useEffect, useRef, useState } from 'react';
-import type { Pattern } from '../../db/types';
-import type { TimelineSlot } from '../../core/boss';
-import { Input } from '../../shared/ui';
+import type { Pattern, PatternWarningKind, WarningMark } from '../../db/types';
+import { PARAM_CHOICES, PARAM_LABELS, type PatternWarning, type TimelineSlot } from '../../core/boss';
+import { Button, Input, Select } from '../../shared/ui';
 
 /** 숫자 칸: 입력 중엔 글 그대로, 올바른 숫자일 때만 바깥에 알린다 */
 export function NumberField({ label, value, onChange, min = 0, max, step, unit, className = '' }: { label: string; value: number; onChange: (n: number) => void; min?: number; max?: number; step?: number; unit?: string; className?: string }) {
@@ -121,5 +121,77 @@ export function Timeline({ slots, nameOf, durationMs = 30_000 }: { slots: Timeli
         {slots.length > 12 ? ' …' : ''}
       </p>
     </div>
+  );
+}
+
+/** 모양별 값 칸 (숫자는 NumberField, 고르는 값은 Select) */
+export function ShapeParamFields({ pattern, onChange, className = 'grid grid-cols-2 gap-2 sm:grid-cols-4' }: { pattern: Pattern; onChange: (params: Pattern['params']) => void; className?: string }) {
+  return (
+    <div className={className}>
+      {Object.entries(pattern.params).map(([k, v]) =>
+        PARAM_CHOICES[k] ? (
+          <label key={k} className="block">
+            <span className="mb-0.5 block text-[11px] text-stone-500">{PARAM_LABELS[k] ?? k}</span>
+            <Select aria-label={PARAM_LABELS[k] ?? k} className="!py-1" value={String(v)} onChange={(e) => onChange({ ...pattern.params, [k]: e.target.value })}>
+              {PARAM_CHOICES[k].map((c) => <option key={c}>{c}</option>)}
+            </Select>
+          </label>
+        ) : (
+          <NumberField key={k} label={PARAM_LABELS[k] ?? k} min={-100000} value={Number(v)} onChange={(n) => onChange({ ...pattern.params, [k]: n })} />
+        ),
+      )}
+    </div>
+  );
+}
+
+/**
+ * 패턴 경고 목록: 열린 경고마다 '의도함 / 무시', 처리한 경고는 흐리게 두고 '처리 취소'.
+ * 무시한 경고는 접어서 개수만 보여 준다.
+ */
+export function WarningList({ warnings, onMark, className = 'mt-2' }: { warnings: PatternWarning[]; onMark: (kind: PatternWarningKind, mark: WarningMark | undefined) => void; className?: string }) {
+  if (!warnings.length) return null;
+  const open = warnings.filter((w) => !w.mark);
+  const intended = warnings.filter((w) => w.mark === '의도함');
+  const ignored = warnings.filter((w) => w.mark === '무시');
+  const undo = (w: PatternWarning) => (
+    <button type="button" className="text-stone-500 underline underline-offset-2 hover:text-stone-800" onClick={() => onMark(w.kind, undefined)}>
+      처리 취소
+    </button>
+  );
+  return (
+    <ul className={`space-y-1 text-xs ${className}`} data-testid="warning-list">
+      {open.map((w) => (
+        <li key={w.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-orange-800">
+          <span>⚠ {w.message}</span>
+          <span className="flex gap-1">
+            <Button size="sm" className="!h-6 !px-2 !text-xs" onClick={() => onMark(w.kind, '의도함')}>의도함</Button>
+            <Button size="sm" variant="ghost" className="!h-6 !px-2 !text-xs" onClick={() => onMark(w.kind, '무시')}>무시</Button>
+          </span>
+        </li>
+      ))}
+      {intended.map((w) => (
+        <li key={w.kind} className="flex flex-wrap items-center gap-x-2 text-stone-500">
+          <span>
+            <span className="rounded bg-stone-200 px-1 text-[11px] text-stone-700">의도함</span> {w.message}
+          </span>
+          {undo(w)}
+        </li>
+      ))}
+      {ignored.length > 0 && (
+        <li className="text-stone-400">
+          <details>
+            <summary className="cursor-pointer">무시한 경고 {ignored.length}개</summary>
+            <ul className="mt-1 space-y-1 pl-3">
+              {ignored.map((w) => (
+                <li key={w.kind} className="flex flex-wrap items-center gap-x-2">
+                  <span>{w.message}</span>
+                  {undo(w)}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </li>
+      )}
+    </ul>
   );
 }

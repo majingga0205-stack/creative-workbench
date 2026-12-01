@@ -1,14 +1,18 @@
 // 2D 패턴 미리보기 (횡스크롤). 계산은 src/core/boss의 stepSim, Canvas는 그리기만 한다.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BOSS_H, BOSS_W, DT, SHAPE_LABELS, dodgeCheck, initState, makeContext, sceneOf, stepSim, type Scene, type Shape, type SimContext, type SimInput, type SimState } from '../../core/boss';
-import type { Boss, Pattern, Phase } from '../../db/types';
+import { BOSS_H, BOSS_W, DT, SHAPE_LABELS, dodgeCheck, initState, makeContext, sceneOf, stepSim, withMark, type Scene, type Shape, type SimContext, type SimInput, type SimState } from '../../core/boss';
+import type { Boss, Pattern, PatternWarningKind, Phase, WarningMark } from '../../db/types';
 import { Badge, Button, Card, Select } from '../../shared/ui';
+import { WarningList } from './parts';
+
+/** 경고 처리(의도함·무시)를 바꾼다. mark가 없으면 처리 취소 */
+type OnMark = (patternId: string, kind: PatternWarningKind, mark: WarningMark | undefined) => void;
 
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 
 type Status = { pattern?: string; shape?: string; part?: string; hits: number; damage: number; hp: number; invulnerable: boolean; seconds: number };
 
-export function PreviewCard({ boss, phase }: { boss: Pick<Boss, 'arena' | 'player'>; phase: Phase }) {
+export function PreviewCard({ boss, phase, onMark }: { boss: Pick<Boss, 'arena' | 'player'>; phase: Phase; onMark?: OnMark }) {
   const [mode, setMode] = useState<string>('phase'); // 'phase' 또는 패턴 id
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -137,7 +141,7 @@ export function PreviewCard({ boss, phase }: { boss: Pick<Boss, 'arena' | 'playe
       <p className="mt-1 text-xs text-stone-500">
         화면을 누르고 <b>A·D(←·→)</b> 이동, <b>W(↑)</b> 점프, <b>Space</b> 회피(구르기, 무적). 전조는 점선 윤곽, 공격은 칠한 범위예요. 재생한 모양: <span data-testid="played-shapes">{played.join(', ') || '—'}</span>
       </p>
-      <DodgeTable boss={boss} patterns={phase.patterns} />
+      <DodgeTable boss={boss} patterns={phase.patterns} onMark={onMark} />
     </Card>
   );
 }
@@ -237,8 +241,12 @@ export function renderSnapshot(state: SimState, ctx: SimContext, width = 480): s
 
 // ───────────── 피할 수 있나 ─────────────
 
-function DodgeTable({ boss, patterns }: { boss: Pick<Boss, 'arena' | 'player'>; patterns: Pattern[] }) {
-  const rows = useMemo(() => patterns.map((p) => ({ p, r: dodgeCheck(p, boss) })), [patterns, boss]);
+function DodgeTable({ boss, patterns, onMark }: { boss: Pick<Boss, 'arena' | 'player'>; patterns: Pattern[]; onMark?: OnMark }) {
+  // 경고 처리만 바뀌었을 때는 다시 계산하지 않는다
+  const key = JSON.stringify([boss.arena, boss.player, patterns.map((p) => [p.id, p.shape, p.telegraphMs, p.activeMs, p.recoveryMs, p.cooldownMs, p.params])]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const checks = useMemo(() => new Map(patterns.map((p) => [p.id, dodgeCheck(p, boss)])), [key]);
+  const rows = patterns.flatMap((p) => (checks.has(p.id) ? [{ p, r: checks.get(p.id)! }] : []));
   const mark = (ok: boolean) => (ok ? <span className="text-teal-700">✓</span> : <span className="text-red-700">✗</span>);
   return (
     <div className="mt-4">
@@ -260,7 +268,13 @@ function DodgeTable({ boss, patterns }: { boss: Pick<Boss, 'arena' | 'player'>; 
                 <tr key={p.id} className="border-b border-stone-100 align-top">
                   <td className="py-1.5 pr-2">
                     <b>{p.name}</b> <span className="text-xs text-stone-500">({SHAPE_LABELS[p.shape]} · {p.counter})</span>
-                    {intendedFails && <div className="text-xs text-orange-700">⚠ 의도한 대응({p.counter})으로는 어느 거리에서도 못 피해요</div>}
+                    {intendedFails && (
+                      <WarningList
+                        className="mt-1"
+                        warnings={[withMark(p, { patternId: p.id, kind: 'counter', message: `의도한 대응(${p.counter})으로는 어느 거리에서도 못 피해요` })]}
+                        onMark={(kind, mark) => onMark?.(p.id, kind, mark)}
+                      />
+                    )}
                   </td>
                   {r.map((x) => (
                     <td key={x.distance} className="py-1.5 text-xs">

@@ -73,6 +73,8 @@ async function seedEverything() {
     patterns: PATTERN_SHAPES.map((s, i) => ({ ...newPattern(`pt${i}`, s), line: i === 0 ? '아직은 괜찮아.' : undefined })).map((p) => (p.line === undefined ? (({ line: _l, ...rest }) => rest)(p) : p)),
     sequence: PATTERN_SHAPES.map((_, i) => ({ patternId: `pt${i}`, weight: i + 1 })),
   };
+  // v7: 경고 처리(의도함·무시)
+  phase.patterns[0] = { ...phase.patterns[0], warningMarks: { telegraph: '의도함', unavoidable: '무시' } };
   const boss: Boss = { id: 'boss1', workId: 'w1', name: '죽음의 다섯 단계', characterId: 'c1', ...newBossDefaults(), phases: [phase, { ...newPhase('ph2', 1), intendedTension: 8 }], createdAt: T, updatedAt: T };
   await db.bosses.bulkPut([boss]);
 
