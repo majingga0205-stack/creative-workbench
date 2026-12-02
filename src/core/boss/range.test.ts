@@ -9,8 +9,24 @@ import {
   analyzeRange,
   describeExtent,
   describeSpan,
+  addBend,
   boxFields,
+  bulletHandles,
+  bulletPath,
+  bulletToward,
+  bulletsFromParams,
   dodgeCheck,
+  dragPieceEdge,
+  drawPiece,
+  hazardHits,
+  lifetimeMs,
+  moveBulletOrigin,
+  moveBulletPoint,
+  movePiece,
+  moveRangeAll,
+  newBullet,
+  pieceHandles,
+  removeBend,
   dragHandle,
   drawBox,
   effectiveParams,
@@ -62,7 +78,7 @@ describe('자리 하나 판정 (spotChecker)', () => {
 describe('예전 패턴 (2026-12-01 전 값만 있음)', () => {
   it('새 값이 없으면 판정 모양이 예전과 같다', () => {
     const ctx = makeContext(boss, [], { kind: 'phase', phase: { id: 'x', patterns: [], sequence: [] } });
-    const snap = { slot: 0, patternId: 'p', start: 0, facing: -1 as const, targetX: 160, aim: Math.PI };
+    const snap = { slot: 0, patternId: 'p', start: 0, facing: -1 as const, targetX: 160, targetY: 28, aim: Math.PI };
     const legacy = (shape: PatternShape, params: Record<string, number | string>): Pattern => ({ ...newPattern('p', shape), params });
     // 찌르기: 보스 앞(768)에서 시작, 가운데 높이 48
     expect(patternHazards(legacy('thrust', { length: 220, width: 40 }), snap, 0, ctx)[0].shape).toEqual({ kind: 'rect', x: 768 - 220, y: 28, w: 220, h: 40 });
@@ -212,8 +228,8 @@ describe('손잡이 · 그리기 · 옮기기', () => {
     const fixed = pat('projectile', {}, { aim: 'fixed' });
     const f = rangeScene(fixed, boss, 160);
     const muzzle = rangeDrawing(fixed, f.ctx, f.snap).paths[0];
-    expect(dragHandle(fixed, 'direction', { x: muzzle.x1 - 100, y: muzzle.y1 + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
-    expect(drawBox(fixed, { x: 0, y: 0 }, { x: muzzle.x1 - 100, y: muzzle.y1 + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
+    expect(dragHandle(fixed, 'direction', { x: muzzle.pts[0].x - 100, y: muzzle.pts[0].y + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
+    expect(drawBox(fixed, { x: 0, y: 0 }, { x: muzzle.pts[0].x - 100, y: muzzle.pts[0].y + 100 }, f.ctx, f.snap).angleDeg).toBe(135);
 
     const circle = pat('area', {}, { form: 'circle' });
     const c = rangeScene(circle, boss, 300); // 위치 player → 더미 발밑
@@ -232,7 +248,7 @@ describe('손잡이 · 그리기 · 옮기기', () => {
     const { ctx, snap } = rangeScene(p, boss, 160);
     const paths = rangeDrawing(p, ctx, snap).paths;
     expect(paths).toHaveLength(5);
-    for (const q of paths) expect(q.x2).toBeLessThan(q.x1);
+    for (const q of paths) expect(q.pts[q.pts.length - 1].x).toBeLessThan(q.pts[0].x);
     expect(rangeReadout(p, ctx, snap)).toBe('플레이어 조준 · 퍼짐 30° · 탄 5개');
   });
 });
@@ -328,5 +344,146 @@ describe('경고 처리 (의도함 · 무시)', () => {
     const ws = rangeWarnings(p, scanRange(p, boss), ctx);
     expect(ws.find((w) => w.kind === 'unavoidable')?.mark).toBe('무시');
     expect(openWarnings(ws).map((w) => w.kind)).toEqual(['counter']);
+  });
+});
+
+describe('빈 칸 · 안쪽 빈 반지름 · 더한 상자', () => {
+  it('찌르기 안의 빈 칸에 몸이 다 들어가면 안 맞고, 걸치면 맞는다 (정확한 계산)', () => {
+    // 찌르기: 보스 앞 0~220 (x 548~768), 높이 28~68. 빈 칸: 보스 앞 80~140 (x 628~688), 바닥~200
+    const p = pat('thrust', { cuts: [{ id: 'c1', from: 80, to: 140, bottom: 0, top: 200 }] });
+    const sc = spotChecker(p, boss);
+    expect(sc.hit(658)).toBe(false); // 몸 642~674 → 빈 칸 안
+    expect(sc.hit(620)).toBe(true); // 몸 604~636 → 604~628은 찌르기
+    expect(sc.hit(600)).toBe(true);
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    expect(hazardHits(patternHazards(p, snap, 600, ctx)[0], { kind: 'rect', x: 642, y: 0, w: 32, h: 56 })).toBe(false);
+  });
+
+  it('둥근 범위에 안쪽 빈 반지름을 두면 가운데는 안전하다 (도넛)', () => {
+    const p = pat('area', {}, { form: 'circle', at: 'boss', size: 400, innerRadius: 120 });
+    const sc = spotChecker(p, boss);
+    expect(sc.hit(800)).toBe(false); // 몸 모서리까지 보스 가운데에서 58px 안
+    expect(sc.hit(640)).toBe(true); // 144~176px
+    expect(sc.hit(560)).toBe(false); // 200px 밖
+    expect(sc.hit(800 - 105)).toBe(true); // 몸 오른쪽 끝은 안, 왼쪽은 링에 걸침
+  });
+
+  it('휘두르기 안쪽 빈 반지름', () => {
+    const p = pat('arc', {}, { radius: 200, innerRadius: 100, angleDeg: 180 });
+    const sc = spotChecker(p, boss);
+    expect(sc.hit(800 - 32 - 16 - 10)).toBe(false); // 보스 바로 앞: 안쪽 빈 곳
+    expect(sc.hit(800 - 150)).toBe(true);
+  });
+
+  it('더한 상자는 같은 시간에 따로 맞는다 (꺾인 모양)', () => {
+    const p = pat('thrust', { extras: [{ id: 'e1', from: 300, to: 360, bottom: 0, top: 40 }] });
+    const sc = spotChecker(p, boss);
+    expect(sc.hit(768 - 330)).toBe(true);
+    expect(sc.hit(768 - 270)).toBe(false); // 찌르기(0~220)와 상자(300~360) 사이
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const hz = patternHazards(p, snap, 600, ctx);
+    expect(hz).toHaveLength(2);
+    expect(hz.every((h) => h.key === hz[0].key)).toBe(true); // 한 번 공격에 한 번만 맞음
+    const d = rangeDrawing(p, ctx, snap);
+    expect(d.zones).toHaveLength(1);
+    expect(d.extras[0].rect).toEqual({ kind: 'rect', x: 768 - 360, y: 0, w: 60, h: 40 });
+  });
+
+  it('상자 그리기·옮기기·변 끌기 (기준점에서 보는 쪽으로 잰 값)', () => {
+    const p = pat('thrust');
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const pc = drawPiece('n', p, { x: 768 - 140, y: 0 }, { x: 768 - 80, y: 200 }, ctx, snap);
+    expect(pc).toEqual({ id: 'n', from: 80, to: 140, bottom: 0, top: 200 });
+    expect(movePiece(pc, { x: -20, y: -30 }, p, ctx, snap)).toEqual({ id: 'n', from: 100, to: 160, bottom: 0, top: 200 });
+    expect(movePiece(pc, { x: 0, y: 20 }, p, ctx, snap)).toEqual({ id: 'n', from: 80, to: 140, bottom: 20, top: 220 });
+    expect(dragPieceEdge(pc, 'top', { x: 0, y: 151 }, p, ctx, snap)).toEqual({ id: 'n', from: 80, to: 140, bottom: 0, top: 150 });
+    expect(dragPieceEdge(pc, 'left', { x: 768 - 201, y: 0 }, p, ctx, snap)).toEqual({ id: 'n', from: 80, to: 200, bottom: 0, top: 200 });
+    for (const h of pieceHandles(pc, p, ctx, snap)) expect(dragPieceEdge(pc, h.key, h, p, ctx, snap, 1)).toEqual(pc);
+  });
+
+  it('찌르기를 옮기면 더한 상자·빈 칸도 같이 옮겨진다. 범위는 가운데 기준이라 그대로 따라감', () => {
+    const p = pat('thrust', { extras: [{ id: 'e', from: 300, to: 360, bottom: 0, top: 40 }], cuts: [{ id: 'c', from: 50, to: 60, bottom: 0, top: 100 }] });
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const moved = moveRangeAll(p, { x: -40, y: 10 }, ctx, snap);
+    expect(moved.params).toMatchObject({ offset: 40, centerY: 58 });
+    expect(moved.extras).toEqual([{ id: 'e', from: 340, to: 400, bottom: 10, top: 50 }]);
+    expect(moved.cuts).toEqual([{ id: 'c', from: 90, to: 100, bottom: 10, top: 110 }]);
+    const area = pat('area', { cuts: [{ id: 'c', from: -10, to: 10, bottom: 0, top: 50 }] }, { at: 'boss' });
+    const a = rangeScene(area, boss, 160);
+    expect(moveRangeAll(area, { x: -100, y: 0 }, a.ctx, a.snap)).toEqual({ params: expect.objectContaining({ shift: 100 }) });
+  });
+});
+
+describe('탄 하나하나 · 꺾이는 탄', () => {
+  const T = 500;
+  it('지나가는 점에서 꺾인다', () => {
+    // 앞으로 100px 간 뒤 아래로 꺾임 (보스는 왼쪽을 봄)
+    const b = { ...newBullet('b'), origin: { x: 0, y: 58 }, points: [{ x: 100, y: 0 }, { x: 100, y: -58 }] };
+    const p = pat('projectile', { bullets: [b] });
+    const { ctx, snap } = rangeScene(p, boss, 160);
+    const at = (ms: number) => patternHazards(p, snap, T + ms, ctx).find((h) => h.phase === 'active')!.shape as { cx: number; cy: number };
+    expect(at(125)).toMatchObject({ cx: 750, cy: 58 }); // 50px 앞
+    const q = at(375); // 150px: 앞 100 + 아래 50
+    expect(q.cx).toBeCloseTo(700, 6);
+    expect(q.cy).toBeCloseTo(8, 6);
+    // 마지막 점을 지나면 그 방향(아래)으로 계속 → 바닥 밑으로 나가면 사라짐
+    expect(patternHazards(p, snap, T + 600, ctx).filter((h) => h.phase === 'active')).toHaveLength(0);
+    // 전조 동안 길이 선으로 보인다
+    expect(patternHazards(p, snap, 100, ctx).filter((h) => h.shape.kind === 'line')).toHaveLength(2);
+  });
+
+  it('한꺼번에 값을 하나하나로 바꿔도 탄이 똑같이 날아간다 (조준 player·fixed·spiral, 보스 앞·뒤)', () => {
+    const variants = [pat('projectile'), pat('projectile', {}, { aim: 'fixed', angleDeg: 200, spreadDeg: 40 }), pat('projectile', {}, { aim: 'spiral', angleDeg: 90, spreadDeg: 50 })];
+    let n = 0;
+    for (const dummyX of [160, 900]) {
+      for (const p of variants) {
+        const { ctx, snap } = rangeScene(p, boss, dummyX);
+        const q = { ...p, bullets: bulletsFromParams(p, snap, () => `b${n++}`) };
+        for (const ms of [T + 50, T + 230, T + 610]) {
+          const a = patternHazards(p, snap, ms, ctx).filter((h) => h.phase === 'active').map((h) => h.shape as { cx: number; cy: number });
+          const b = patternHazards(q, snap, ms, ctx).filter((h) => h.phase === 'active').map((h) => h.shape as { cx: number; cy: number });
+          expect(b.length).toBe(a.length);
+          a.forEach((s, k) => {
+            expect(b[k].cx).toBeCloseTo(s.cx, 0);
+            expect(b[k].cy).toBeCloseTo(s.cy, 0);
+          });
+        }
+      }
+    }
+  });
+
+  it('손잡이: 지나가는 점·발사 위치 옮기기, 새 탄, 꺾는 점 더하기·빼기 (조준을 켜도 점이 그 자리로)', () => {
+    for (const aim of [false, true]) {
+      const b = { ...newBullet('b'), aim, points: [{ x: 100, y: 0 }, { x: 200, y: 50 }] };
+      const p = pat('projectile', { bullets: [b] });
+      const { ctx, snap } = rangeScene(p, boss, 160);
+      const moved = moveBulletPoint(b, 1, { x: 500, y: 150 }, ctx, snap, 1);
+      const pts = bulletPath(moved, snap, ctx);
+      expect(pts[2].x).toBeCloseTo(500, 0);
+      expect(pts[2].y).toBeCloseTo(150, 0);
+      for (const h of bulletHandles(b, ctx, snap)) {
+        const again = h.key === 'origin' ? moveBulletOrigin(b, h, ctx, snap, 0) : moveBulletPoint(b, h.key, h, ctx, snap, 0);
+        expect(bulletPath(again, snap, ctx).map((q) => [Math.round(q.x * 1000), Math.round(q.y * 1000)])).toEqual(bulletPath(b, snap, ctx).map((q) => [Math.round(q.x * 1000), Math.round(q.y * 1000)]));
+      }
+    }
+    const b = newBullet('b');
+    const { ctx, snap } = rangeScene(pat('projectile'), boss, 160);
+    expect(moveBulletOrigin(b, { x: 700, y: 121 }, ctx, snap).origin).toEqual({ x: 100, y: 120 });
+    const t = bulletToward('n', b, { x: 800 - 100, y: 158 }, ctx, snap);
+    expect(t).toMatchObject({ id: 'n', speed: 400, points: [{ x: 100, y: 100 }] });
+    const bent = addBend(b);
+    expect(bent.points).toEqual([{ x: 100, y: 0 }, { x: 200, y: 0 }]);
+    expect(removeBend(bent, 1).points).toEqual([{ x: 100, y: 0 }]);
+    expect(removeBend(removeBend(bent, 1), 0).points).toHaveLength(1); // 첫 방향 점은 남김
+  });
+
+  it('하나하나 탄도 피할 수 있나 검사와 분석에 그대로 쓰인다', () => {
+    // 바닥 높이로 플레이어 쪽으로 오는 탄 하나 → 점프로 넘을 수 있음
+    const b = { ...newBullet('b'), origin: { x: 0, y: 10 }, points: [{ x: 100, y: 0 }], radius: 6 };
+    const p = pat('projectile', { bullets: [b] });
+    const s = inspectSpot(p, boss, 300);
+    expect(s.hitWhenStill).toBe(true);
+    expect(s.jump).toBe(true);
+    expect(lifetimeMs(p, rangeScene(p, boss, 160).ctx)).toBeGreaterThan(T + (800 / 400) * 1000);
   });
 });

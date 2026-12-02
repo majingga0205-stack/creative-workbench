@@ -1,7 +1,7 @@
 // 보스 패턴 시뮬레이션 (SPEC 모듈 E '2D 패턴 미리보기', 횡스크롤).
 // 1/60초 고정 스텝 함수: (상태, 조작) → 다음 상태. 난수는 타임라인의 고정 시드뿐이라 같은 입력이면 같은 결과다.
 // 좌표: x는 오른쪽, y는 바닥(0)에서 위로. 그리기(Canvas)는 화면 쪽에서 y를 뒤집는다.
-import type { Boss, Pattern, Phase } from '../../db/types';
+import type { Boss, Bullet, Pattern, Phase, RangePiece } from '../../db/types';
 import { buildTimeline } from './pressure';
 
 export const DT = 1000 / 60;
@@ -13,16 +13,18 @@ export const ARC_Y = BOSS_H * 0.55;
 export const THRUST_Y = BOSS_H * 0.5;
 
 export type Rect = { kind: 'rect'; x: number; y: number; w: number; h: number };
-export type Circle = { kind: 'circle'; cx: number; cy: number; r: number };
+/** inner: 안쪽 빈 반지름(도넛, 2026-12-01) */
+export type Circle = { kind: 'circle'; cx: number; cy: number; r: number; inner?: number };
 /** 부채꼴: 가운데 각 mid, 반쪽 폭 half (라디안, y 위쪽 기준 반시계) */
-export type Sector = { kind: 'sector'; cx: number; cy: number; r: number; mid: number; half: number };
+export type Sector = { kind: 'sector'; cx: number; cy: number; r: number; mid: number; half: number; inner?: number };
 export type Line = { kind: 'line'; x1: number; y1: number; x2: number; y2: number };
 export type Shape = Rect | Circle | Sector | Line;
 
 export type Slot = { index: number; patternId: string; start: number; end: number };
 
 /** 패턴이 시작할 때(전조 시작) 찍어 두는 값: 플레이어를 노리는 패턴은 이 순간의 위치를 쓴다 */
-export type Snapshot = { slot: number; patternId: string; start: number; facing: -1 | 1; targetX: number; aim: number };
+/** targetX·targetY: 패턴 시작 순간 플레이어 몸 가운데 */
+export type Snapshot = { slot: number; patternId: string; start: number; facing: -1 | 1; targetX: number; targetY: number; aim: number };
 
 export type SimContext = {
   arena: Boss['arena'];
@@ -91,6 +93,92 @@ export function overlaps(shape: Shape, r: Rect): boolean {
   }
 }
 
+const EPS = 1e-9;
+
+function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x1 = Math.max(a.x, b.x);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y1 = Math.max(a.y, b.y);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  return x2 - x1 > EPS && y2 - y1 > EPS ? { kind: 'rect', x: x1, y: y1, w: x2 - x1, h: y2 - y1 } : null;
+}
+
+/** 직사각형에서 빈 칸들을 뺀 나머지 조각들 (정확한 계산) */
+export function rectMinus(r: Rect, cuts: Rect[]): Rect[] {
+  let parts: Rect[] = [r];
+  for (const c of cuts) {
+    const next: Rect[] = [];
+    for (const q of parts) {
+      const i = intersectRect(q, c);
+      if (!i) {
+        next.push(q);
+        continue;
+      }
+      const qr = q.x + q.w;
+      const qt = q.y + q.h;
+      const ir = i.x + i.w;
+      const it = i.y + i.h;
+      if (i.x - q.x > EPS) next.push({ kind: 'rect', x: q.x, y: q.y, w: i.x - q.x, h: q.h });
+      if (qr - ir > EPS) next.push({ kind: 'rect', x: ir, y: q.y, w: qr - ir, h: q.h });
+      if (i.y - q.y > EPS) next.push({ kind: 'rect', x: i.x, y: q.y, w: i.w, h: i.y - q.y });
+      if (qt - it > EPS) next.push({ kind: 'rect', x: i.x, y: it, w: i.w, h: qt - it });
+    }
+    parts = next;
+    if (!parts.length) break;
+  }
+  return parts;
+}
+
+function inShape(s: Shape, x: number, y: number): boolean {
+  switch (s.kind) {
+    case 'rect':
+      return x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h;
+    case 'circle': {
+      const d2 = (x - s.cx) ** 2 + (y - s.cy) ** 2;
+      return d2 <= s.r * s.r && !(s.inner && d2 < s.inner * s.inner);
+    }
+    case 'sector': {
+      const d2 = (x - s.cx) ** 2 + (y - s.cy) ** 2;
+      return inSector(s, x, y) && !(s.inner && d2 < s.inner * s.inner);
+    }
+    case 'line':
+      return false;
+  }
+}
+
+function shapeBounds(s: Exclude<Shape, Line>): Rect {
+  if (s.kind === 'rect') return s;
+  return { kind: 'rect', x: s.cx - s.r, y: s.cy - s.r, w: 2 * s.r, h: 2 * s.r };
+}
+
+/**
+ * 판정 하나가 몸에 닿나: 빈 칸(cuts)과 안쪽 빈 반지름(inner)을 뺀다.
+ * 직사각형은 정확히 계산하고, 원·부채꼴에 빈 곳이 있으면 몸과 겹치는 곳을 4px 간격으로 찍어 본다.
+ */
+export function hazardHits(h: { shape: Shape; cuts?: Rect[] }, body: Rect): boolean {
+  const s = h.shape;
+  if (s.kind === 'line' || !overlaps(s, body)) return false;
+  const inner = s.kind === 'circle' || s.kind === 'sector' ? (s.inner ?? 0) : 0;
+  const cuts = h.cuts ?? [];
+  if (!cuts.length && inner <= 0) return true;
+  if (s.kind === 'rect') {
+    const i = intersectRect(s, body);
+    return !!i && rectMinus(i, cuts).length > 0;
+  }
+  const area = intersectRect(shapeBounds(s), body);
+  if (!area) return false;
+  const nx = Math.max(2, Math.ceil(area.w / 4));
+  const ny = Math.max(2, Math.ceil(area.h / 4));
+  for (let i = 0; i <= nx; i++) {
+    for (let j = 0; j <= ny; j++) {
+      const x = area.x + (area.w * i) / nx;
+      const y = area.y + (area.h * j) / ny;
+      if (inShape(s, x, y) && !cuts.some((c) => x > c.x && x < c.x + c.w && y > c.y && y < c.y + c.h)) return true;
+    }
+  }
+  return false;
+}
+
 // ───────────── 패턴의 판정 도형 ─────────────
 
 export const num = (p: Pattern, k: string, d: number) => {
@@ -124,12 +212,91 @@ export function bossXAt(p: Pattern | undefined, snap: Snapshot | undefined, rel:
   return ctx.bossHomeX;
 }
 
-export type Hazard = { key: string; shape: Shape; phase: 'telegraph' | 'active' };
+/** cuts: 이 판정 안의 빈 칸 (맞지 않는 곳) */
+export type Hazard = { key: string; shape: Shape; phase: 'telegraph' | 'active'; cuts?: Rect[] };
 
 /** 탄이 아레나를 벗어날 때까지 걸리는 최대 시간 */
 function flightMs(p: Pattern, ctx: SimContext) {
+  const diag = Math.hypot(ctx.arena.width, ctx.arena.height);
+  if (p.bullets?.length) {
+    return Math.max(...p.bullets.map((b) => b.delayMs + ((pathLength(b) + diag + Math.abs(b.origin.x)) / Math.max(1, b.speed)) * 1000));
+  }
   const speed = Math.max(1, num(p, 'speed', 400));
-  return (Math.hypot(ctx.arena.width, ctx.arena.height) / speed) * 1000;
+  return (diag / speed) * 1000;
+}
+
+// ───────────── 탄 하나하나 (2026-12-01) ─────────────
+
+type XY = { x: number; y: number };
+
+function pathLength(b: Bullet): number {
+  let n = 0;
+  let prev: XY = { x: 0, y: 0 };
+  for (const q of b.points) {
+    n += Math.hypot(q.x - prev.x, q.y - prev.y);
+    prev = q;
+  }
+  return n;
+}
+
+/** 탄 한 발의 길 (아레나 좌표): 발사 위치 + 지나가는 점들. 조준을 켜면 보는 쪽(수평)을 플레이어 쪽으로 돌린다 */
+export function bulletPath(b: Bullet, snap: Pick<Snapshot, 'facing' | 'targetX' | 'targetY'>, ctx: Pick<SimContext, 'bossHomeX'>): XY[] {
+  const f = snap.facing;
+  const ox = ctx.bossHomeX + f * b.origin.x;
+  const oy = b.origin.y;
+  const a = b.aim ? Math.atan2(snap.targetY - oy, f * (snap.targetX - ox)) : 0;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [{ x: ox, y: oy }, ...b.points.map((q) => ({ x: ox + f * (q.x * c - q.y * s), y: oy + (q.x * s + q.y * c) }))];
+}
+
+/** 길을 따라 d만큼 간 곳. 마지막 점을 지나면 마지막 방향으로 계속 */
+export function alongPath(pts: XY[], d: number): XY {
+  let lastDir: XY | null = null;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < EPS) continue;
+    lastDir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+    if (d <= len) return { x: a.x + lastDir.x * d, y: a.y + lastDir.y * d };
+    d -= len;
+  }
+  const end = pts[pts.length - 1];
+  const dir = lastDir ?? { x: 0, y: 0 };
+  return { x: end.x + dir.x * d, y: end.y + dir.y * d };
+}
+
+/** 길의 마지막 방향 (단위 벡터). 길이가 없으면 null */
+export function lastDirection(pts: XY[]): XY | null {
+  for (let i = pts.length - 1; i > 0; i--) {
+    const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    if (len > EPS) return { x: (pts[i].x - pts[i - 1].x) / len, y: (pts[i].y - pts[i - 1].y) / len };
+  }
+  return null;
+}
+
+/** 더한 상자·빈 칸 하나를 아레나 직사각형으로 (anchor: 기준점 x) */
+export function pieceRect(pc: RangePiece, anchor: number, facing: -1 | 1): Rect {
+  const a = anchor + facing * pc.from;
+  const b = anchor + facing * pc.to;
+  return { kind: 'rect', x: Math.min(a, b), y: Math.min(pc.bottom, pc.top), w: Math.abs(b - a), h: Math.abs(pc.top - pc.bottom) };
+}
+
+/** 더한 상자·빈 칸의 기준점: 찌르기·휘두르기는 보스 몸 앞쪽, 범위는 범위 가운데 */
+export function pieceAnchor(p: Pattern, snap: Pick<Snapshot, 'facing' | 'targetX'>, ctx: Pick<SimContext, 'bossHomeX'>): number {
+  const f = snap.facing;
+  if (p.shape === 'area') return (str(p, 'at', 'player') === 'player' ? snap.targetX : ctx.bossHomeX) + f * num(p, 'shift', 0);
+  return ctx.bossHomeX + (f * BOSS_W) / 2;
+}
+
+/** 기본 판정에 더한 상자를 붙이고, 모두에 빈 칸을 건다 */
+function withPieces(p: Pattern, out: Hazard[], key: string, phase: Hazard['phase'], base: Shape, anchor: number, f: -1 | 1): Hazard[] {
+  const cuts = (p.cuts ?? []).map((c) => pieceRect(c, anchor, f));
+  const add = (shape: Shape) => out.push(cuts.length ? { key, phase, shape, cuts } : { key, phase, shape });
+  add(base);
+  for (const e of p.extras ?? []) add(pieceRect(e, anchor, f));
+  return out;
 }
 
 /** 이 패턴이 시작 후 rel ms일 때 위험한 범위 (전조는 윤곽, 공격은 판정) */
@@ -145,6 +312,23 @@ export function patternHazards(p: Pattern, snap: Snapshot, rel: number, ctx: Sim
 
   switch (p.shape) {
     case 'projectile': {
+      if (p.bullets?.length) {
+        const W = ctx.arena.width;
+        const H = ctx.arena.height;
+        p.bullets.forEach((b, k) => {
+          const pts = bulletPath(b, snap, ctx);
+          if (rel >= 0 && rel < T) {
+            for (let i = 1; i < pts.length; i++) out.push({ key, phase: 'telegraph', shape: { kind: 'line', x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y } });
+          }
+          const emit = T + b.delayMs;
+          if (rel < emit) return;
+          const q = alongPath(pts, (b.speed * (rel - emit)) / 1000);
+          const r = b.radius;
+          if (q.x < -r || q.x > W + r || q.y < -r || q.y > H + r) return;
+          out.push({ key: `${snap.slot}:${k}`, phase: 'active', shape: { kind: 'circle', cx: q.x, cy: q.y, r } });
+        });
+        return out;
+      }
       const angles = bulletAngles(p, snap);
       const speed = num(p, 'speed', 400);
       const radius = num(p, 'radius', 8);
@@ -167,8 +351,10 @@ export function patternHazards(p: Pattern, snap: Snapshot, rel: number, ctx: Sim
       const half = (num(p, 'angleDeg', 120) * Math.PI) / 360;
       // 기울기: 보는 쪽에서 위로 + (2026-12-01)
       const tilt = (num(p, 'tiltDeg', 0) * Math.PI) / 180;
-      out.push({ key, phase, shape: { kind: 'sector', cx: bx, cy: num(p, 'centerY', ARC_Y), r: num(p, 'radius', 140), mid: facing > 0 ? tilt : Math.PI - tilt, half } });
-      return out;
+      const inner = num(p, 'innerRadius', 0);
+      const sector: Sector = { kind: 'sector', cx: bx, cy: num(p, 'centerY', ARC_Y), r: num(p, 'radius', 140), mid: facing > 0 ? tilt : Math.PI - tilt, half };
+      if (inner > 0) sector.inner = inner;
+      return withPieces(p, out, key, phase, sector, pieceAnchor(p, snap, ctx), f);
     }
     case 'thrust': {
       if (!phase) return out;
@@ -177,17 +363,21 @@ export function patternHazards(p: Pattern, snap: Snapshot, rel: number, ctx: Sim
       // 보스 몸 앞에서 offset만큼 떨어져 시작, 가운데 높이 centerY (2026-12-01)
       const off = num(p, 'offset', 0);
       const cy = num(p, 'centerY', THRUST_Y);
-      out.push({ key, phase, shape: { kind: 'rect', x: f > 0 ? front + off : front - off - len, y: cy - w / 2, w: len, h: w } });
-      return out;
+      return withPieces(p, out, key, phase, { kind: 'rect', x: f > 0 ? front + off : front - off - len, y: cy - w / 2, w: len, h: w }, pieceAnchor(p, snap, ctx), f);
     }
     case 'area': {
       if (!phase) return out;
       const size = num(p, 'size', 160);
       // 기준(플레이어 발밑·보스) + 보스가 보는 쪽으로 shift (2026-12-01)
       const cx = (str(p, 'at', 'player') === 'player' ? snap.targetX : bx) + f * num(p, 'shift', 0);
-      const shape: Shape = str(p, 'form', 'rect') === 'circle' ? { kind: 'circle', cx, cy: 0, r: size / 2 } : { kind: 'rect', x: cx - size / 2, y: 0, w: size, h: num(p, 'height', size * 0.8) };
-      out.push({ key, phase, shape });
-      return out;
+      const inner = num(p, 'innerRadius', 0);
+      let shape: Shape;
+      if (str(p, 'form', 'rect') === 'circle') {
+        const c: Circle = { kind: 'circle', cx, cy: 0, r: size / 2 };
+        if (inner > 0) c.inner = inner;
+        shape = c;
+      } else shape = { kind: 'rect', x: cx - size / 2, y: 0, w: size, h: num(p, 'height', size * 0.8) };
+      return withPieces(p, out, key, phase, shape, cx, f);
     }
     case 'dash': {
       if (!phase) return out;
@@ -208,7 +398,9 @@ export function patternHazards(p: Pattern, snap: Snapshot, rel: number, ctx: Sim
 
 /** 이 패턴의 위험이 남아 있는 시간 (탄은 날아가는 동안) */
 export function lifetimeMs(p: Pattern, ctx: SimContext) {
-  return p.shape === 'projectile' ? p.telegraphMs + Math.max(0, num(p, 'count', 1) - 1) * num(p, 'intervalMs', 0) + flightMs(p, ctx) : cycleOf(p);
+  if (p.shape !== 'projectile') return cycleOf(p);
+  if (p.bullets?.length) return p.telegraphMs + flightMs(p, ctx);
+  return p.telegraphMs + Math.max(0, num(p, 'count', 1) - 1) * num(p, 'intervalMs', 0) + flightMs(p, ctx);
 }
 
 // ───────────── 상태와 스텝 ─────────────
@@ -236,8 +428,9 @@ export const playerRect = (p: Pick<PlayerState, 'x' | 'y'>, ctx: SimContext): Re
 
 export function snapshotFor(slot: Slot, player: Pick<PlayerState, 'x' | 'y'>, ctx: SimContext): Snapshot {
   const facing: -1 | 1 = player.x < ctx.bossHomeX ? -1 : 1;
-  const aim = Math.atan2(player.y + ctx.player.height / 2 - MUZZLE_Y, player.x - ctx.bossHomeX);
-  return { slot: slot.index, patternId: slot.patternId, start: slot.start, facing, targetX: player.x, aim };
+  const targetY = player.y + ctx.player.height / 2;
+  const aim = Math.atan2(targetY - MUZZLE_Y, player.x - ctx.bossHomeX);
+  return { slot: slot.index, patternId: slot.patternId, start: slot.start, facing, targetX: player.x, targetY, aim };
 }
 
 export function initState(ctx: SimContext): SimState {
@@ -299,7 +492,7 @@ export function stepSim(state: SimState, input: SimInput, ctx: SimContext): SimS
     for (const s of snapshots) {
       const pat = ctx.patterns.get(s.patternId)!;
       for (const h of patternHazards(pat, s, t1 - s.start, ctx)) {
-        if (h.phase !== 'active' || hitKeys.includes(h.key) || !overlaps(h.shape, body)) continue;
+        if (h.phase !== 'active' || hitKeys.includes(h.key) || !hazardHits(h, body)) continue;
         hitKeys = [...hitKeys, h.key];
         p.hits++;
         p.damage += pat.damage;
@@ -380,7 +573,7 @@ export type SpotChecker = {
   /** 걸어서 피할 수 있나 */
   walk: (x: number) => boolean;
   /** 그 자리에 선 순간의 조준으로 만든 시간별 공격 판정 도형 (times[i]일 때 active[i]) */
-  frames: (x: number) => { x0: number; times: number[]; active: Shape[][] };
+  frames: (x: number) => { x0: number; times: number[]; active: Hazard[][] };
 };
 
 /**
@@ -400,12 +593,12 @@ export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): S
   const prepare = (x: number) => {
     const x0 = clampX(x);
     const snap = snapshotFor({ index: 0, patternId: p.id, start: 0, end: 1 }, { x: x0, y: 0 }, ctx);
-    const active = times.map((t) => patternHazards(p, snap, t, ctx).flatMap((h) => (h.phase === 'active' ? [h.shape] : [])));
+    const active = times.map((t) => patternHazards(p, snap, t, ctx).filter((h) => h.phase === 'active'));
     const hitAt = (px: number, py: number, i: number) => {
-      const shapes = active[i];
-      if (!shapes.length) return false;
+      const hs = active[i];
+      if (!hs.length) return false;
       const body = playerRect({ x: px, y: py }, ctx);
-      return shapes.some((sh) => overlaps(sh, body));
+      return hs.some((h) => hazardHits(h, body));
     };
     return { x0, hitAt, active };
   };
@@ -420,7 +613,7 @@ export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): S
     // 구르기·점프로 몸이 닿을 수 있는 띠와 겹치는 순간만 본다 (탄막처럼 판정이 오래 남을 때 빨라짐)
     const reach = Math.abs(cfg.dodge.distance);
     const band: Rect = { kind: 'rect', x: x0 - reach - cfg.width / 2, y: 0, w: 2 * reach + cfg.width, h: cfg.height + Math.max(0, cfg.jump.height) };
-    const near = times.flatMap((_, i) => (active[i].some((sh) => overlaps(sh, band)) ? [i] : []));
+    const near = times.flatMap((_, i) => (active[i].some((h) => overlaps(h.shape, band)) ? [i] : []));
     const lastNear = near.length ? times[near[near.length - 1]] : -1;
     const useful = starts.filter((s) => s <= lastNear);
     const dodge = ([-1, 1] as const).some((d) =>

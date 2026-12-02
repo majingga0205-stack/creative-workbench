@@ -1,7 +1,7 @@
 // 보스 패턴 범위 편집·분석 (SPEC 모듈 E '범위 편집과 분석', 2026-12-01 추가).
 // 정지 화면에서 손잡이를 끌어 모양별 값을 바꾸고, 바닥 자리마다 '피할 수 있나'를 계산한다.
 // 순수 함수만 있고 React·Dexie를 import하지 않는다. 좌표는 sim.ts와 같다(x 오른쪽, y 바닥에서 위로).
-import type { Boss, Pattern } from '../../db/types';
+import type { Boss, Bullet, Pattern, RangePiece } from '../../db/types';
 import { DEFAULT_PARAMS, patternPressure, withMark, type PatternWarning, type PressureSettings, type PressureTerms } from './pressure';
 import {
   ARC_Y,
@@ -11,15 +11,20 @@ import {
   MUZZLE_Y,
   THRUST_Y,
   bulletAngles,
+  bulletPath,
+  lastDirection,
+  pieceAnchor,
+  pieceRect,
   lifetimeMs,
   makeContext,
   num,
-  overlaps,
+  hazardHits,
   patternHazards,
   playerRect,
   snapshotFor,
   spotChecker,
   str,
+  type Rect,
   type Shape,
   type SimContext,
   type Snapshot,
@@ -45,8 +50,11 @@ export function rangeScene(p: Pattern, boss: BossLike, dummyX: number): { ctx: S
 
 // ───────────── 그리기용 범위 ─────────────
 
-export type BulletPath = { x1: number; y1: number; x2: number; y2: number; r: number };
-export type RangeDrawing = { zones: Shape[]; paths: BulletPath[]; dashEndX?: number };
+/** 탄 한 발이 지나가는 길 (아레나 좌표, 발사 위치부터 아레나 끝까지). index: 탄 번호 */
+export type BulletPath = { pts: Point[]; r: number; index: number };
+export type PieceDrawing = { id: string; rect: Rect };
+/** zones: 기본 판정(돌진은 지나가는 길 전체), extras: 더한 상자, cuts: 빈 칸 */
+export type RangeDrawing = { zones: Shape[]; extras: PieceDrawing[]; cuts: PieceDrawing[]; paths: BulletPath[]; dashEndX?: number };
 
 /** 탄이 아레나를 벗어나는 점까지 */
 function pathToEdge(x: number, y: number, a: number, ctx: SimContext): Point {
@@ -57,17 +65,40 @@ function pathToEdge(x: number, y: number, a: number, ctx: SimContext): Point {
   return { x: x + c * t, y: y + s * t };
 }
 
-/** 정지 화면에 그릴 판정 범위: 탄막은 탄이 지나는 길, 나머지는 공격 범위 전체(돌진은 지나가는 길 전체) */
+/** 탄 한 발의 길을 아레나 끝까지 늘인다 (마지막 점이 아레나 밖이면 거기까지) */
+function extendToEdge(pts: Point[], ctx: SimContext): Point[] {
+  const end = pts[pts.length - 1];
+  const dir = lastDirection(pts);
+  const inside = end.x >= 0 && end.x <= ctx.arena.width && end.y >= 0 && end.y <= ctx.arena.height;
+  if (!dir || !inside) return pts;
+  return [...pts, pathToEdge(end.x, end.y, Math.atan2(dir.y, dir.x), ctx)];
+}
+
+/** 정지 화면에 그릴 판정 범위: 탄막은 탄이 지나는 길, 나머지는 공격 범위 전체(돌진은 지나가는 길 전체)와 더한 상자·빈 칸 */
 export function rangeDrawing(p: Pattern, ctx: SimContext, snap: Snapshot): RangeDrawing {
   const bx = ctx.bossHomeX;
   if (p.shape === 'projectile') {
+    if (p.bullets?.length) return { zones: [], extras: [], cuts: [], paths: p.bullets.map((b, index) => ({ pts: extendToEdge(bulletPath(b, snap, ctx), ctx), r: b.radius, index })) };
     const r = num(p, 'radius', 8);
-    return { zones: [], paths: bulletAngles(p, snap).map((a) => ({ x1: bx, y1: MUZZLE_Y, ...(({ x, y }) => ({ x2: x, y2: y }))(pathToEdge(bx, MUZZLE_Y, a, ctx)), r })) };
+    return { zones: [], extras: [], cuts: [], paths: bulletAngles(p, snap).map((a, index) => ({ pts: [{ x: bx, y: MUZZLE_Y }, pathToEdge(bx, MUZZLE_Y, a, ctx)], r, index })) };
   }
-  // 전조 순간의 윤곽 = 공격 범위 전체 (돌진은 지나가는 길 전체)
-  const zones = patternHazards(p, snap, 0, ctx).map((h) => h.shape);
-  return { zones, paths: [], dashEndX: p.shape === 'dash' ? bx + num(p, 'distance', 300) * snap.facing : undefined };
+  // 전조 순간의 윤곽 = 공격 범위 전체 (돌진은 지나가는 길 전체). 더한 상자는 따로
+  const hz = patternHazards(p, snap, 0, ctx);
+  const zones = p.shape === 'dash' ? hz.map((h) => h.shape) : hz.slice(0, 1).map((h) => h.shape);
+  const ax = pieceAnchor(p, snap, ctx);
+  const piece = (pc: RangePiece): PieceDrawing => ({ id: pc.id, rect: pieceRect(pc, ax, snap.facing) });
+  const pieces = supportsPieces(p);
+  return {
+    zones,
+    extras: pieces ? (p.extras ?? []).map(piece) : [],
+    cuts: pieces ? (p.cuts ?? []).map(piece) : [],
+    paths: [],
+    dashEndX: p.shape === 'dash' ? bx + num(p, 'distance', 300) * snap.facing : undefined,
+  };
 }
+
+/** 더한 상자·빈 칸을 쓸 수 있는 모양 */
+export const supportsPieces = (p: Pattern) => p.shape === 'thrust' || p.shape === 'area' || p.shape === 'arc';
 
 // ───────────── 실제로 쓰는 값 ─────────────
 
@@ -338,6 +369,188 @@ export function moveRange(start: Pattern, delta: Point, ctx: SimContext, snap: S
 /** 잡고 옮길 수 있는 모양인가 */
 export const movable = (p: Pattern) => p.shape === 'thrust' || p.shape === 'area' || p.shape === 'arc';
 
+/**
+ * 범위를 옮길 때 더한 상자·빈 칸도 같이: 찌르기·휘두르기의 상자는 보스 앞쪽 기준이라 같은 만큼 옮기고,
+ * 범위의 상자는 범위 가운데 기준이라 저절로 따라간다.
+ */
+export function moveRangeAll(start: Pattern, delta: Point, ctx: SimContext, snap: Snapshot, unit = 5): Partial<Pattern> {
+  const params = moveRange(start, delta, ctx, snap, unit);
+  if (start.shape === 'area' || !supportsPieces(start)) return { params };
+  const before = effectiveParams(start);
+  const dFace = start.shape === 'thrust' ? Number(params.offset) - Number(before.offset) : 0;
+  const dy = Number(params.centerY) - Number(before.centerY);
+  const moved = (pc: RangePiece): RangePiece => ({ ...pc, from: fix(pc.from + dFace), to: fix(pc.to + dFace), bottom: fix(pc.bottom + dy), top: fix(pc.top + dy) });
+  const out: Partial<Pattern> = { params };
+  if (start.extras) out.extras = start.extras.map(moved);
+  if (start.cuts) out.cuts = start.cuts.map(moved);
+  return out;
+}
+
+// ───────────── 더한 상자 · 빈 칸 ─────────────
+
+export type PieceKind = 'extras' | 'cuts';
+export const PIECE_LABELS: Record<PieceKind, string> = { extras: '더한 상자', cuts: '빈 칸' };
+
+/** 아레나 상자 → 더한 상자·빈 칸 (기준점에서 보는 쪽으로 잰 값) */
+export function boxToPiece(id: string, b: Box, p: Pattern, ctx: SimContext, snap: Snapshot, minSize = 1): RangePiece {
+  const ax = pieceAnchor(p, snap, ctx);
+  const f = snap.facing;
+  const d = (x: number) => f * (x - ax);
+  const from = fix(Math.min(d(b.xl), d(b.xr)));
+  const to = fix(Math.max(from + minSize, Math.max(d(b.xl), d(b.xr))));
+  const bottom = fix(Math.max(0, Math.min(b.yb, b.yt)));
+  const top = fix(Math.max(bottom + minSize, Math.max(b.yb, b.yt)));
+  return { id, from, to, bottom, top };
+}
+
+export function pieceBox(pc: RangePiece, p: Pattern, ctx: SimContext, snap: Snapshot): Box {
+  const r = pieceRect(pc, pieceAnchor(p, snap, ctx), snap.facing);
+  return { xl: r.x, xr: r.x + r.w, yb: r.y, yt: r.y + r.h };
+}
+
+/** 기준점에서 보는 쪽으로 잰 거리를 끌기 단위에 맞춘다 */
+function snapPieceX(p: Pattern, ctx: SimContext, snap: Snapshot, unit: number) {
+  const ax = pieceAnchor(p, snap, ctx);
+  const f = snap.facing;
+  return (x: number) => ax + f * snapTo(f * (x - ax), unit);
+}
+
+/** 빈 곳을 끌어 더한 상자·빈 칸 하나를 그린다 */
+export function drawPiece(id: string, p: Pattern, from: Point, to: Point, ctx: SimContext, snap: Snapshot, unit = 5): RangePiece {
+  const sx = snapPieceX(p, ctx, snap, unit);
+  const b: Box = { xl: sx(Math.min(from.x, to.x)), xr: sx(Math.max(from.x, to.x)), yb: snapTo(Math.min(from.y, to.y), unit), yt: snapTo(Math.max(from.y, to.y), unit) };
+  return boxToPiece(id, b, p, ctx, snap, Math.max(unit, 1));
+}
+
+/** 상자의 변 하나를 끈다 (끄는 변만 단위에 맞춤) */
+export function dragPieceEdge(pc: RangePiece, key: 'left' | 'right' | 'top' | 'bottom', pt: Point, p: Pattern, ctx: SimContext, snap: Snapshot, unit = 5): RangePiece {
+  const u = Math.max(unit, 1);
+  const sx = snapPieceX(p, ctx, snap, unit);
+  const b = pieceBox(pc, p, ctx, snap);
+  if (key === 'left') b.xl = Math.min(sx(pt.x), b.xr - u);
+  if (key === 'right') b.xr = Math.max(sx(pt.x), b.xl + u);
+  if (key === 'top') b.yt = Math.max(snapTo(pt.y, unit), b.yb + u);
+  if (key === 'bottom') b.yb = clamp(snapTo(pt.y, unit), 0, b.yt - u);
+  return boxToPiece(pc.id, b, p, ctx, snap, u);
+}
+
+/** 상자를 잡고 옮긴다 (크기 그대로, 바닥 아래로는 안 내려감) */
+export function movePiece(pc: RangePiece, delta: Point, p: Pattern, ctx: SimContext, snap: Snapshot, unit = 5): RangePiece {
+  const b = pieceBox(pc, p, ctx, snap);
+  const dx = snapTo(delta.x, unit);
+  const dy = Math.max(-b.yb, snapTo(delta.y, unit));
+  return boxToPiece(pc.id, { xl: b.xl + dx, xr: b.xr + dx, yb: b.yb + dy, yt: b.yt + dy }, p, ctx, snap, 0);
+}
+
+/** 상자의 네 변 손잡이 */
+export function pieceHandles(pc: RangePiece, p: Pattern, ctx: SimContext, snap: Snapshot): { key: 'left' | 'right' | 'top' | 'bottom'; x: number; y: number }[] {
+  const b = pieceBox(pc, p, ctx, snap);
+  const mx = (b.xl + b.xr) / 2;
+  const my = (b.yb + b.yt) / 2;
+  return [
+    { key: 'left', x: b.xl, y: my },
+    { key: 'right', x: b.xr, y: my },
+    { key: 'top', x: mx, y: b.yt },
+    { key: 'bottom', x: mx, y: b.yb },
+  ];
+}
+
+// ───────────── 탄 하나하나 ─────────────
+
+export function newBullet(id: string): Bullet {
+  return { id, delayMs: 0, speed: 400, radius: 8, aim: false, origin: { x: 0, y: Math.round(MUZZLE_Y) }, points: [{ x: 100, y: 0 }] };
+}
+
+/** 탄의 좌표계: 발사 위치(아레나), 아레나 점 ↔ 탄 좌표(보는 쪽 +x, 위 +y, 조준이면 돌린 좌표) */
+function bulletFrame(b: Bullet, ctx: SimContext, snap: Snapshot) {
+  const f = snap.facing;
+  const ox = ctx.bossHomeX + f * b.origin.x;
+  const oy = b.origin.y;
+  const a = b.aim ? Math.atan2(snap.targetY - oy, f * (snap.targetX - ox)) : 0;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return {
+    origin: { x: ox, y: oy },
+    toFrame: (pt: Point): Point => {
+      const vx = f * (pt.x - ox);
+      const vy = pt.y - oy;
+      return { x: vx * c + vy * s, y: -vx * s + vy * c };
+    },
+  };
+}
+
+export type BulletHandle = { key: 'origin' | number; x: number; y: number; label: string };
+
+/** 탄 하나의 손잡이: 발사 위치, 지나가는 점들 */
+export function bulletHandles(b: Bullet, ctx: SimContext, snap: Snapshot): BulletHandle[] {
+  const pts = bulletPath(b, snap, ctx);
+  return pts.map((q, i) => (i === 0 ? { key: 'origin' as const, ...q, label: '발사 위치' } : { key: i - 1, ...q, label: i === 1 ? '첫 방향' : `꺾는 점 ${i - 1}` }));
+}
+
+const snapPoint = (q: Point, unit: number): Point => ({ x: snapTo(q.x, unit), y: snapTo(q.y, unit) });
+
+/** 지나가는 점 하나를 아레나의 pt로 옮긴다 */
+export function moveBulletPoint(b: Bullet, i: number, pt: Point, ctx: SimContext, snap: Snapshot, unit = 5): Bullet {
+  const q = snapPoint(bulletFrame(b, ctx, snap).toFrame(pt), unit);
+  return { ...b, points: b.points.map((x, k) => (k === i ? q : x)) };
+}
+
+/** 발사 위치를 옮긴다 (지나가는 점은 발사 위치 기준이라 길 전체가 따라감) */
+export function moveBulletOrigin(b: Bullet, pt: Point, ctx: SimContext, snap: Snapshot, unit = 5): Bullet {
+  return { ...b, origin: { x: snapTo(snap.facing * (pt.x - ctx.bossHomeX), unit), y: Math.max(0, snapTo(pt.y, unit)) } };
+}
+
+/** 새 탄: template의 발사 위치·속도·크기·조준을 이어받아 pt 쪽으로 */
+export function bulletToward(id: string, template: Bullet, pt: Point, ctx: SimContext, snap: Snapshot, unit = 5): Bullet {
+  const base: Bullet = { ...template, id, points: [{ x: 100, y: 0 }] };
+  const q = snapPoint(bulletFrame(base, ctx, snap).toFrame(pt), unit);
+  return { ...base, points: [Math.hypot(q.x, q.y) > 0 ? q : { x: 100, y: 0 }] };
+}
+
+/** 꺾는 점 하나 더하기: 마지막 방향으로 100px 더 간 곳 */
+export function addBend(b: Bullet): Bullet {
+  const last = b.points[b.points.length - 1];
+  const prev = b.points.length > 1 ? b.points[b.points.length - 2] : { x: 0, y: 0 };
+  const len = Math.hypot(last.x - prev.x, last.y - prev.y) || 1;
+  const k = 100 / len;
+  return { ...b, points: [...b.points, { x: fix(last.x + (last.x - prev.x) * k), y: fix(last.y + (last.y - prev.y) * k) }] };
+}
+
+/** 지나가는 점 하나 빼기 (첫 방향 점은 남긴다) */
+export function removeBend(b: Bullet, i: number): Bullet {
+  if (b.points.length <= 1) return b;
+  return { ...b, points: b.points.filter((_, k) => k !== i) };
+}
+
+/** 지금 한꺼번에 값(탄 수·퍼짐·조준·간격)을 탄 하나하나로 바꾼다. 보스가 지금 보는 쪽 기준 */
+export function bulletsFromParams(p: Pattern, snap: Snapshot, newId: () => string): Bullet[] {
+  const count = Math.max(0, Math.floor(num(p, 'count', 1)));
+  const spread = num(p, 'spreadDeg', 0);
+  const fixed = num(p, 'angleDeg', 180);
+  const aim = str(p, 'aim', 'player');
+  const interval = num(p, 'intervalMs', 0);
+  const r1 = (v: number) => Math.round(v * 10) / 10 + 0;
+  return Array.from({ length: count }, (_, k) => {
+    let rel: number; // 탄 좌표계 각도(도)
+    // 조준 player: 아레나에서 조준선 기준 δ만큼 벌어진 탄은, 보스가 왼쪽을 보면 탄 좌표계에서 −δ (좌우가 뒤집히므로)
+    if (aim === 'player') rel = snap.facing * (count > 1 ? -spread / 2 + (k * spread) / (count - 1) : 0);
+    else {
+      const absDeg = aim === 'spiral' ? fixed + k * spread : count > 1 ? fixed - spread / 2 + (k * spread) / (count - 1) : fixed;
+      const a = rad(absDeg);
+      rel = deg(Math.atan2(Math.sin(a), snap.facing * Math.cos(a)));
+    }
+    return {
+      id: newId(),
+      delayMs: k * interval,
+      speed: num(p, 'speed', 400),
+      radius: num(p, 'radius', 8),
+      aim: aim === 'player',
+      origin: { x: 0, y: r1(MUZZLE_Y) },
+      points: [{ x: r1(100 * Math.cos(rad(rel))), y: r1(100 * Math.sin(rad(rel))) }],
+    };
+  });
+}
+
 // ───────────── 보스 기준 숫자 (찌르기·보스 위치 사각 범위) ─────────────
 
 /** 보스 몸 앞쪽에서 보는 방향으로 잰 거리(−는 보스 쪽·뒤)와 바닥에서 높이 */
@@ -363,6 +576,10 @@ export function fieldsToParams(p: Pattern, v: BoxFields, ctx: SimContext, snap: 
 
 /** 정지 화면 위에 띄우는 한 줄: '보스 앞 0~220px · 높이 28~68px' (탄막은 방향·퍼짐) */
 export function rangeReadout(p: Pattern, ctx: SimContext, snap: Snapshot): string {
+  if (p.shape === 'projectile' && p.bullets?.length) {
+    const bends = p.bullets.reduce((n, b) => n + b.points.length - 1, 0);
+    return `탄 ${p.bullets.length}발 (하나하나) · 꺾는 점 ${bends}개`;
+  }
   if (p.shape === 'projectile') {
     const aim = str(p, 'aim', 'player');
     const base = aim === 'player' ? `플레이어 조준` : `방향 ${Math.round(num(p, 'angleDeg', 180))}°`;
@@ -377,7 +594,8 @@ export function rangeReadout(p: Pattern, ctx: SimContext, snap: Snapshot): strin
   const y1 = Math.max(0, b.y1);
   const r = (v: number) => Math.round(v * 10) / 10;
   const extra = p.shape === 'arc' ? ` · 각도 ${r(num(p, 'angleDeg', 120))}° · 기울기 ${r(Number(effectiveParams(p).tiltDeg))}°` : '';
-  return `${describeExtent(b.x1, b.x2, ctx)} · 높이 ${r(y1)}~${r(b.y2)}px${extra}`;
+  const pieces = [p.extras?.length ? `더한 상자 ${p.extras.length}` : '', p.cuts?.length ? `빈 칸 ${p.cuts.length}` : ''].filter(Boolean).join(' · ');
+  return `${describeExtent(b.x1, b.x2, ctx)} · 높이 ${r(y1)}~${r(b.y2)}px${extra}${pieces ? ` · ${pieces}` : ''}`;
 }
 
 // ───────────── 분석 ─────────────
@@ -485,7 +703,7 @@ function needFrom(sc0: SpotChecker, speed: number, x: number, maxMs: number): nu
         const shapes = active[i];
         if (!shapes.length) return true;
         const body = playerRect({ x: sc0.clampX(x0 + (d * speed * (t + T)) / 1000), y: 0 }, sc0.ctx);
-        return !shapes.some((sh) => overlaps(sh, body));
+        return !shapes.some((h) => hazardHits(h, body));
       }),
     );
   if (ok(0)) return 0;

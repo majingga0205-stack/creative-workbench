@@ -203,9 +203,9 @@ export function tensionCurve(boss: Pick<Boss, 'phases' | 'player'>, settings?: P
 
 export const DEFAULT_PARAMS: Record<PatternShape, Record<string, number | string>> = {
   projectile: { count: 5, spreadDeg: 30, speed: 400, intervalMs: 100, aim: 'player', angleDeg: 180, radius: 8 },
-  arc: { radius: 140, angleDeg: 120, direction: 'player', tiltDeg: 0, centerY: 53 },
+  arc: { radius: 140, angleDeg: 120, direction: 'player', tiltDeg: 0, centerY: 53, innerRadius: 0 },
   thrust: { length: 220, width: 40, offset: 0, centerY: 48 },
-  area: { form: 'rect', size: 160, at: 'player', shift: 0, height: 128 },
+  area: { form: 'rect', size: 160, at: 'player', shift: 0, height: 128, innerRadius: 0 },
   dash: { distance: 400, width: 60, height: 96 },
 };
 
@@ -237,6 +237,7 @@ export const PARAM_LABELS: Record<string, string> = {
   tiltDeg: '기울기(°, 위로 +)',
   shift: '가로 위치(px, 보는 쪽 +)',
   height: '높이(px)',
+  innerRadius: '안쪽 빈 반지름(px)',
 };
 
 export const PARAM_CHOICES: Record<string, string[]> = {

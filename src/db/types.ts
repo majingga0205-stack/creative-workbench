@@ -211,6 +211,19 @@ export type PatternWarningKind = 'telegraph' | 'recovery' | 'unavoidable' | 'cou
 export const PATTERN_WARNING_KINDS: PatternWarningKind[] = ['telegraph', 'recovery', 'unavoidable', 'counter'];
 export type WarningMark = '의도함' | '무시';
 
+/**
+ * 범위에 더한 상자 · 빈 칸 (v8, 2026-12-01). 기준점에서 보스가 보는 쪽으로 from~to px, 바닥에서 bottom~top px.
+ * 기준점: 찌르기·휘두르기는 보스 몸 앞쪽, 범위는 범위 가운데.
+ */
+export type RangePiece = { id: string; from: number; to: number; bottom: number; top: number };
+
+/**
+ * 탄막을 하나하나 정할 때의 탄 한 발 (v8). 좌표는 보스가 보는 쪽이 +x, 위가 +y.
+ * origin: 보스 몸 가운데에서 잰 발사 위치(x)와 바닥에서 높이(y). points: 발사 위치에서 잰 지나가는 점들 — 첫 점이 처음 방향,
+ * 그 뒤 점마다 꺾이고, 마지막 점부터는 그 방향으로 계속 날아간다. aim: 켜면 보는 쪽(수평)을 플레이어 쪽으로 돌린다.
+ */
+export type Bullet = { id: string; delayMs: number; speed: number; radius: number; aim: boolean; origin: { x: number; y: number }; points: { x: number; y: number }[] };
+
 export type Pattern = {
   id: string;
   name: string;
@@ -228,6 +241,12 @@ export type Pattern = {
   note?: string;
   /** 경고 처리 (v7, 2026-12-01): 경고 종류마다 의도함·무시 */
   warningMarks?: Partial<Record<PatternWarningKind, WarningMark>>;
+  /** 범위에 더한 상자 — 꺾인 모양 (v8). 찌르기·범위·휘두르기 */
+  extras?: RangePiece[];
+  /** 범위 안의 빈 칸 — 맞지 않는 곳 (v8). 찌르기·범위·휘두르기 */
+  cuts?: RangePiece[];
+  /** 탄막을 하나하나 정함 (v8). 있으면 탄 수·퍼짐·조준 같은 한꺼번에 값 대신 쓴다 */
+  bullets?: Bullet[];
 };
 
 export type Phase = {

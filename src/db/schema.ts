@@ -198,6 +198,17 @@ export const beingRelationSchema = z.object({
 });
 
 const nonNeg = z.number().min(0);
+const rangePieceSchema = z.object({ id: z.string().min(1), from: z.number(), to: z.number(), bottom: z.number(), top: z.number() });
+const xy = z.object({ x: z.number(), y: z.number() });
+const bulletSchema = z.object({
+  id: z.string().min(1),
+  delayMs: nonNeg,
+  speed: nonNeg,
+  radius: nonNeg,
+  aim: z.boolean(),
+  origin: xy,
+  points: z.array(xy).min(1),
+});
 export const patternSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
@@ -212,6 +223,9 @@ export const patternSchema = z.object({
   line: z.string().optional(),
   note: z.string().optional(),
   warningMarks: z.partialRecord(z.enum(['telegraph', 'recovery', 'unavoidable', 'counter']), z.enum(['의도함', '무시'])).optional(),
+  extras: z.array(rangePieceSchema).optional(),
+  cuts: z.array(rangePieceSchema).optional(),
+  bullets: z.array(bulletSchema).optional(),
 });
 
 export const phaseSchema = z.object({

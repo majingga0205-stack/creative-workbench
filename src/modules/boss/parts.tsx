@@ -5,7 +5,7 @@ import { PARAM_CHOICES, PARAM_LABELS, type PatternWarning, type TimelineSlot } f
 import { Button, Input, Select } from '../../shared/ui';
 
 /** 숫자 칸: 입력 중엔 글 그대로, 올바른 숫자일 때만 바깥에 알린다 */
-export function NumberField({ label, value, onChange, min = 0, max, step, unit, className = '' }: { label: string; value: number; onChange: (n: number) => void; min?: number; max?: number; step?: number; unit?: string; className?: string }) {
+export function NumberField({ label, ariaLabel, value, onChange, min = 0, max, step, unit, className = '' }: { label: string; ariaLabel?: string; value: number; onChange: (n: number) => void; min?: number; max?: number; step?: number; unit?: string; className?: string }) {
   const [text, setText] = useState(String(value));
   useEffect(() => {
     if (Number(text) !== value) setText(String(value));
@@ -22,7 +22,7 @@ export function NumberField({ label, value, onChange, min = 0, max, step, unit, 
       <Input
         inputMode="decimal"
         step={step}
-        aria-label={label}
+        aria-label={ariaLabel ?? label}
         className={`!py-1 ${ok ? '' : '!border-red-400'}`}
         value={text}
         onChange={(e) => {

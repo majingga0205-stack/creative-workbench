@@ -167,13 +167,24 @@ function drawScene(c: HTMLCanvasElement, scene: Scene, ctx: SimContext) {
   g.fillRect(0, H - 2, W, 2);
   const Y = (y: number) => H - y;
 
+  // 안쪽 빈 반지름(도넛)은 안쪽 원을 거꾸로 그려 evenodd로 비운다
   const path = (s: Shape) => {
     g.beginPath();
     if (s.kind === 'rect') g.rect(s.x, Y(s.y + s.h), s.w, s.h);
-    else if (s.kind === 'circle') g.arc(s.cx, Y(s.cy), s.r, 0, Math.PI * 2);
-    else if (s.kind === 'sector') {
-      g.moveTo(s.cx, Y(s.cy));
-      g.arc(s.cx, Y(s.cy), s.r, -(s.mid + s.half), -(s.mid - s.half));
+    else if (s.kind === 'circle') {
+      g.arc(s.cx, Y(s.cy), s.r, 0, Math.PI * 2);
+      if (s.inner) {
+        g.moveTo(s.cx + s.inner, Y(s.cy));
+        g.arc(s.cx, Y(s.cy), s.inner, 0, Math.PI * 2, true);
+      }
+    } else if (s.kind === 'sector') {
+      if (s.inner) {
+        g.arc(s.cx, Y(s.cy), s.r, -(s.mid + s.half), -(s.mid - s.half));
+        g.arc(s.cx, Y(s.cy), s.inner, -(s.mid - s.half), -(s.mid + s.half), true);
+      } else {
+        g.moveTo(s.cx, Y(s.cy));
+        g.arc(s.cx, Y(s.cy), s.r, -(s.mid + s.half), -(s.mid - s.half));
+      }
       g.closePath();
     } else {
       g.moveTo(s.x1, Y(s.y1));
@@ -181,8 +192,15 @@ function drawScene(c: HTMLCanvasElement, scene: Scene, ctx: SimContext) {
     }
   };
 
-  // 위험 범위: 전조 = 점선 윤곽, 공격 = 칠함
+  // 위험 범위: 전조 = 점선 윤곽, 공격 = 칠함. 빈 칸은 잘라 낸다
   for (const h of scene.hazards) {
+    g.save();
+    if (h.cuts?.length) {
+      g.beginPath();
+      g.rect(-W, -H, 3 * W, 3 * H);
+      for (const c of h.cuts) g.rect(c.x, Y(c.y + c.h), c.w, c.h);
+      g.clip('evenodd');
+    }
     path(h.shape);
     if (h.phase === 'telegraph') {
       g.setLineDash([6, 4]);
@@ -191,16 +209,17 @@ function drawScene(c: HTMLCanvasElement, scene: Scene, ctx: SimContext) {
       g.stroke();
       if (h.shape.kind !== 'line') {
         g.fillStyle = 'rgba(251, 191, 36, 0.15)';
-        g.fill();
+        g.fill('evenodd');
       }
       g.setLineDash([]);
     } else {
       g.fillStyle = 'rgba(220, 38, 38, 0.55)';
-      g.fill();
+      g.fill('evenodd');
       g.strokeStyle = 'rgba(153, 27, 27, 0.9)';
       g.lineWidth = 1;
       g.stroke();
     }
+    g.restore();
   }
 
   // 보스

@@ -75,6 +75,9 @@ async function seedEverything() {
   };
   // v7: 경고 처리(의도함·무시)
   phase.patterns[0] = { ...phase.patterns[0], warningMarks: { telegraph: '의도함', unavoidable: '무시' } };
+  // v8: 탄 하나하나(꺾는 점), 더한 상자·빈 칸
+  phase.patterns[0] = { ...phase.patterns[0], bullets: [{ id: 'bl1', delayMs: 100, speed: 350, radius: 6, aim: true, origin: { x: 10, y: 58 }, points: [{ x: 100, y: 0 }, { x: 150, y: -40 }] }] };
+  phase.patterns[2] = { ...phase.patterns[2], extras: [{ id: 'ex1', from: 300, to: 360, bottom: 0, top: 40 }], cuts: [{ id: 'cu1', from: 80, to: 140, bottom: 0, top: 200 }] };
   const boss: Boss = { id: 'boss1', workId: 'w1', name: '죽음의 다섯 단계', characterId: 'c1', ...newBossDefaults(), phases: [phase, { ...newPhase('ph2', 1), intendedTension: 8 }], createdAt: T, updatedAt: T };
   await db.bosses.bulkPut([boss]);
 
