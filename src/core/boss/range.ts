@@ -17,6 +17,7 @@ import {
   pieceRect,
   lifetimeMs,
   makeContext,
+  movableSpan,
   num,
   hazardHits,
   patternHazards,
@@ -32,7 +33,7 @@ import {
   type SpotChecker,
 } from './sim';
 
-type BossLike = Pick<Boss, 'arena' | 'player'>;
+type BossLike = Pick<Boss, 'arena' | 'player' | 'control'>;
 export type Point = { x: number; y: number };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -696,13 +697,15 @@ export function activeBounds(p: Pattern, boss: BossLike, dummyX: number): RangeB
 
 /** 전조 0일 때의 판정으로 '걸어서 피하는 데 필요한 전조'를 찾는다 (x는 가만히 있으면 맞는 자리) */
 function needFrom(sc0: SpotChecker, speed: number, x: number, maxMs: number): number | null {
+  if (!sc0.ctx.control.walk) return null; // 걷기를 쓰지 않음
   const { x0, times, active } = sc0.frames(x);
+  const mc = sc0.moveClamp(x0);
   const ok = (T: number) =>
     ([-1, 1] as const).some((d) =>
       times.every((t, i) => {
         const shapes = active[i];
         if (!shapes.length) return true;
-        const body = playerRect({ x: sc0.clampX(x0 + (d * speed * (t + T)) / 1000), y: 0 }, sc0.ctx);
+        const body = playerRect({ x: mc(x0 + (d * speed * (t + T)) / 1000), y: 0 }, sc0.ctx);
         return !shapes.some((h) => hazardHits(h, body));
       }),
     );
@@ -734,9 +737,11 @@ export function scanRange(p: Pattern, boss: BossLike, opts: ScanOptions = {}): R
   const step = Math.max(4, opts.stepPx ?? 16);
   const maxMs = opts.maxTelegraphMs ?? 5000;
   const sc = spotChecker(p, boss);
-  const half = boss.player.width / 2;
+  // 조작 범위 안에서만 (보스 몸이 막으면 보스 몸 자리는 뺀다)
+  const { lo, hi } = movableSpan(sc.ctx);
+  const blocked = (x: number) => sc.ctx.control.bossBlocks && Math.abs(x - sc.ctx.bossHomeX) < BOSS_W / 2 + boss.player.width / 2;
   const xs: number[] = [];
-  for (let x = half; x <= boss.arena.width - half + 1e-6; x += step) xs.push(x);
+  for (let x = lo; x <= hi + 1e-6; x += step) if (!blocked(x)) xs.push(x);
   const spots: RangeSpot[] = xs.map((x) => {
     const c = sc.check(x);
     return { ...c, x, kind: spotKind(c) };

@@ -49,10 +49,11 @@ describe('parseBackup', () => {
   });
 
   it('스키마 버전이 더 높은 파일은 이유와 함께 거부한다', () => {
-    const env = { ...buildEnvelope('all', allData()), schemaVersion: 9 };
+    const newer = SCHEMA_VERSION + 1;
+    const env = { ...buildEnvelope('all', allData()), schemaVersion: newer };
     const r = parseBackup(JSON.stringify(env));
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('v9');
+    if (!r.ok) expect(r.error).toContain(`v${newer}`);
   });
 
   it('스키마 버전이 낮은 파일은 마이그레이션을 거쳐 읽는다', () => {

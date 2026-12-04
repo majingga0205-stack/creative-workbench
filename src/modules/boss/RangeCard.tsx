@@ -56,7 +56,7 @@ import { confirmDialog } from '../../shared/dialogs';
 import { Button, Card, Select } from '../../shared/ui';
 import { NumberField, ShapeParamFields, TimingBar, WarningList } from './parts';
 
-type BossLike = Pick<Boss, 'arena' | 'player'>;
+type BossLike = Pick<Boss, 'arena' | 'player' | 'control'>;
 
 const KIND_COLOR: Record<SpotKind, string> = { safe: '#e7e5e4', walk: '#14b8a6', other: '#f59e0b', none: '#dc2626' };
 const KINDS: SpotKind[] = ['safe', 'walk', 'other', 'none'];
@@ -135,9 +135,9 @@ function RangeEditor({ boss, pattern, settings, unit, onChange }: { boss: BossLi
   /** 끄는 동안에는 끌기 시작할 때의 패턴으로 바닥 전체 분석을 둔다 (놓으면 다시 계산) */
   const frozen = useRef<Pattern>(pattern);
 
-  const bossKey = JSON.stringify([boss.arena, boss.player]);
+  const bossKey = JSON.stringify([boss.arena, boss.player, boss.control]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const bossLike = useMemo<BossLike>(() => ({ arena: boss.arena, player: boss.player }), [bossKey]);
+  const bossLike = useMemo<BossLike>(() => ({ arena: boss.arena, player: boss.player, control: boss.control }), [bossKey]);
   const { ctx, snap, dummyX: dx } = rangeScene(pattern, bossLike, dummyX);
   const drawing = rangeDrawing(pattern, ctx, snap);
   const bullets = pattern.shape === 'projectile' ? pattern.bullets : undefined;
@@ -405,6 +405,9 @@ function RangeEditor({ boss, pattern, settings, unit, onChange }: { boss: BossLi
                 </g>
               ))}
             </g>
+            {/* 플레이어가 갈 수 없는 곳 (조작 범위 밖) */}
+            {ctx.control.minX > 0 && <rect x={0} y={0} width={ctx.control.minX} height={H} fill="rgba(120, 113, 108, 0.14)" pointerEvents="none" data-testid="out-of-range" />}
+            {ctx.control.maxX < W && <rect x={ctx.control.maxX} y={0} width={W - ctx.control.maxX} height={H} fill="rgba(120, 113, 108, 0.14)" pointerEvents="none" data-testid="out-of-range" />}
             <line x1={0} y1={H} x2={W} y2={H} stroke="#d6d3d1" strokeWidth={2} />
             {/* 판정 범위 (바닥 아래와 아레나 밖은 자르고, 빈 칸은 가린다) */}
             <g clipPath={`url(#${clipId})`}>
@@ -693,7 +696,9 @@ function RangeEditor({ boss, pattern, settings, unit, onChange }: { boss: BossLi
               {scan.unavoidable.length > 0 && <span className="text-red-700"> ({scan.unavoidable.map((s) => describeSpan(s, ctx)).join(' · ')})</span>}
             </li>
             <li data-testid="walk-need">
-              {scan.walkNeedMs === undefined
+              {!ctx.control.walk
+                ? '걸어서: 조작 범위에서 걷기를 껐어요'
+                : scan.walkNeedMs === undefined
                 ? '걸어서: 닿는 자리가 없어요'
                 : scan.walkNeedMs === null
                   ? '걸어서: 전조를 5초까지 늘려도 걸어서는 못 피하는 자리가 있어요'

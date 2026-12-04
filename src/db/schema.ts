@@ -259,6 +259,9 @@ export const bossSchema = z.object({
     dodge: z.object({ distance: nonNeg, durationMs: nonNeg, iframeMs: nonNeg, cooldownMs: nonNeg }),
   }),
   phases: z.array(phaseSchema),
+  control: z
+    .object({ minX: z.number(), maxX: z.number(), startX: z.number(), bossBlocks: z.boolean(), walk: z.boolean(), jump: z.boolean(), dodge: z.boolean() })
+    .optional(),
   createdAt: isoDate,
   updatedAt: isoDate,
 });

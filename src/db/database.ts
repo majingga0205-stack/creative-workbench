@@ -66,6 +66,8 @@ export class WorkbenchDB extends Dexie {
     this.version(7).stores({});
     // v8 (2026-12-01): 보스 패턴에 더한 상자·빈 칸·탄 하나하나(선택 항목). 색인은 그대로라 기존 데이터 변환이 없다.
     this.version(8).stores({});
+    // v9 (2026-12-02): 보스에 플레이어 조작 범위(선택 항목). 색인은 그대로라 기존 데이터 변환이 없다.
+    this.version(9).stores({});
     // 새로 만든 DB에도 시드를 넣는다
     this.on('populate', async (tx) => {
       await tx.table('lintEntries').bulkAdd(LINT_SEED);

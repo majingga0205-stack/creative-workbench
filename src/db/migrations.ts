@@ -8,7 +8,7 @@
 //      예전 백업 파일도 불러올 수 있게 한다. migrate는 순수 함수여야 하고 테스트를 붙인다.
 
 export const APP_ID = 'creative-workbench';
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /** schemaVersion이 from인 백업 파일 내용을 from+1 구조로 바꾼다. */
 export type ExportMigration = {
@@ -42,4 +42,6 @@ export const EXPORT_MIGRATIONS: ExportMigration[] = [
   { from: 6, migrate: (env) => ({ ...env, schemaVersion: 7 }) },
   // v7 → v8: 보스 패턴에 더한 상자·빈 칸(extras·cuts)과 탄 하나하나(bullets, 모두 선택 항목)가 생겼다. v7 파일엔 없는 것으로 본다.
   { from: 7, migrate: (env) => ({ ...env, schemaVersion: 8 }) },
+  // v8 → v9: 보스에 플레이어 조작 범위(control, 선택 항목)가 생겼다. v8 파일엔 없으니 아레나 전체·모든 조작으로 본다.
+  { from: 8, migrate: (env) => ({ ...env, schemaVersion: 9 }) },
 ];

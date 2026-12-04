@@ -1,7 +1,7 @@
 // 보스 패턴 시뮬레이션 (SPEC 모듈 E '2D 패턴 미리보기', 횡스크롤).
 // 1/60초 고정 스텝 함수: (상태, 조작) → 다음 상태. 난수는 타임라인의 고정 시드뿐이라 같은 입력이면 같은 결과다.
 // 좌표: x는 오른쪽, y는 바닥(0)에서 위로. 그리기(Canvas)는 화면 쪽에서 y를 뒤집는다.
-import type { Boss, Bullet, Pattern, Phase, RangePiece } from '../../db/types';
+import type { Boss, Bullet, Pattern, Phase, PlayerControl, RangePiece } from '../../db/types';
 import { buildTimeline } from './pressure';
 
 export const DT = 1000 / 60;
@@ -26,24 +26,63 @@ export type Slot = { index: number; patternId: string; start: number; end: numbe
 /** targetX·targetY: 패턴 시작 순간 플레이어 몸 가운데 */
 export type Snapshot = { slot: number; patternId: string; start: number; facing: -1 | 1; targetX: number; targetY: number; aim: number };
 
+/** 보스 전체 재생에서 페이즈 하나가 차지하는 시간 */
+export type PhaseSpan = { id: string; name: string; start: number; end: number };
+
 export type SimContext = {
   arena: Boss['arena'];
   player: Boss['player'];
+  /** 플레이어 조작 범위 (빈 값은 채워 둠) */
+  control: PlayerControl;
   patterns: Map<string, Pattern>;
   slots: Slot[];
   bossHomeX: number;
   playerStartX: number;
+  /** 보스 전체 재생일 때 페이즈 구간 */
+  phases?: PhaseSpan[];
 };
 
-export type SimMode = { kind: 'pattern'; patternId: string } | { kind: 'phase'; phase: Pick<Phase, 'id' | 'patterns' | 'sequence'> };
+export type SimMode =
+  | { kind: 'pattern'; patternId: string }
+  | { kind: 'phase'; phase: Pick<Phase, 'id' | 'patterns' | 'sequence'> }
+  /** 보스 전체: 페이즈 순서대로 phaseMs씩 (2026-12-02) */
+  | { kind: 'boss'; phases: Pick<Phase, 'id' | 'name' | 'order' | 'patterns' | 'sequence'>[]; phaseMs: number };
+
+/** 조작 범위 기본값: 아레나 전체, 왼쪽에서 160px에 서서, 보스 몸 통과, 모든 조작 */
+export function resolveControl(boss: { arena: Boss['arena']; control?: PlayerControl }): PlayerControl {
+  return { minX: 0, maxX: boss.arena.width, startX: 160, bossBlocks: false, walk: true, jump: true, dodge: true, ...boss.control };
+}
+
+/** 플레이어 몸 가운데가 갈 수 있는 가로 범위 */
+export function movableSpan(ctx: Pick<SimContext, 'arena' | 'player' | 'control'>): { lo: number; hi: number } {
+  const w = ctx.player.width / 2;
+  const lo = Math.max(w, ctx.control.minX + w);
+  const hi = Math.min(ctx.arena.width - w, ctx.control.maxX - w);
+  return hi >= lo ? { lo, hi } : { lo: (lo + hi) / 2, hi: (lo + hi) / 2 };
+}
+
+/** 보스 몸을 지나갈 수 없을 때 x0 쪽에 머물게 하는 경계 (보스 몸 가운데 bx 기준) */
+function bossEdge(ctx: Pick<SimContext, 'player'>, bx: number, leftSide: boolean) {
+  return leftSide ? bx - BOSS_W / 2 - ctx.player.width / 2 : bx + BOSS_W / 2 + ctx.player.width / 2;
+}
 
 const cycleOf = (p: Pattern) => p.telegraphMs + p.activeMs + p.recoveryMs + p.cooldownMs;
 
 /** 시뮬레이션 준비: 패턴 하나 반복이면 주기를 이어 붙이고, 페이즈 시퀀스면 고정 시드 타임라인을 쓴다 */
-export function makeContext(boss: Pick<Boss, 'arena' | 'player'>, patterns: Pattern[], mode: SimMode, durationMs = 10 * 60 * 1000): SimContext {
+export function makeContext(boss: Pick<Boss, 'arena' | 'player'> & { control?: PlayerControl }, patterns: Pattern[], mode: SimMode, durationMs = 10 * 60 * 1000): SimContext {
   const map = new Map(patterns.map((p) => [p.id, p]));
   let slots: Slot[] = [];
-  if (mode.kind === 'pattern') {
+  let phases: PhaseSpan[] | undefined;
+  if (mode.kind === 'boss') {
+    // 페이즈 순서대로 phaseMs씩 이어 붙인다. 페이즈 끝 전에 시작한 패턴은 끝까지 간다
+    const sorted = [...mode.phases].sort((a, b) => a.order - b.order);
+    phases = sorted.map((ph, k) => ({ id: ph.id, name: ph.name, start: k * mode.phaseMs, end: (k + 1) * mode.phaseMs }));
+    let idx = 0;
+    sorted.forEach((ph, k) => {
+      for (const p of ph.patterns) map.set(p.id, p);
+      for (const s of buildTimeline(ph, mode.phaseMs)) if (s.start < mode.phaseMs) slots.push({ index: idx++, patternId: s.patternId, start: k * mode.phaseMs + s.start, end: k * mode.phaseMs + s.end });
+    });
+  } else if (mode.kind === 'pattern') {
     const p = map.get(mode.patternId);
     if (p) {
       const c = Math.max(1, cycleOf(p));
@@ -52,7 +91,13 @@ export function makeContext(boss: Pick<Boss, 'arena' | 'player'>, patterns: Patt
   } else {
     slots = buildTimeline(mode.phase, durationMs).map((s, i) => ({ index: i, patternId: s.patternId, start: s.start, end: s.end }));
   }
-  return { arena: boss.arena, player: boss.player, patterns: map, slots, bossHomeX: boss.arena.width - 160, playerStartX: 160 };
+  const control = resolveControl(boss);
+  const base = { arena: boss.arena, player: boss.player, control };
+  const { lo, hi } = movableSpan(base);
+  const bossHomeX = boss.arena.width - 160;
+  let startX = Math.min(hi, Math.max(lo, control.startX));
+  if (control.bossBlocks && Math.abs(startX - bossHomeX) < BOSS_W / 2 + boss.player.width / 2) startX = Math.min(hi, Math.max(lo, bossEdge(base, bossHomeX, startX <= bossHomeX)));
+  return { ...base, patterns: map, slots, bossHomeX, playerStartX: startX, ...(phases ? { phases } : {}) };
 }
 
 // ───────────── 겹침 판정 ─────────────
@@ -448,21 +493,28 @@ export function stepSim(state: SimState, input: SimInput, ctx: SimContext): SimS
   const cfg = ctx.player;
   const p: PlayerState = { ...state.player };
 
+  const ctl = ctx.control;
   // 회피(구르기): 쿨다운이 끝났으면 시작. 방향은 누르고 있는 쪽, 없으면 바라보는 쪽
   if (p.dodgeStart !== null && t0 - p.dodgeStart >= cfg.dodge.durationMs) p.dodgeStart = null;
-  if (input.dodge && p.dodgeStart === null && t0 >= p.dodgeReadyAt) {
+  if (input.dodge && ctl.dodge && p.dodgeStart === null && t0 >= p.dodgeReadyAt) {
     p.dodgeStart = t0;
     p.dodgeDir = input.right && !input.left ? 1 : input.left && !input.right ? -1 : p.facing;
     p.dodgeReadyAt = t0 + cfg.dodge.cooldownMs;
   }
   // 점프: 땅에 있을 때만
-  if (input.jump && p.jumpStart === null) p.jumpStart = t0;
+  if (input.jump && ctl.jump && p.jumpStart === null) p.jumpStart = t0;
 
-  // 좌우 이동 (구르는 동안은 구르기 속도)
-  const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  // 좌우 이동 (구르는 동안은 구르기 속도). 조작 범위 밖으로는 못 가고, 보스 몸이 막으면 보스를 지나가지 못한다
+  const dir = ctl.walk ? (input.right ? 1 : 0) - (input.left ? 1 : 0) : 0;
   if (dir) p.facing = dir > 0 ? 1 : -1;
   const dx = p.dodgeStart !== null && cfg.dodge.durationMs > 0 ? (p.dodgeDir * cfg.dodge.distance * DT) / cfg.dodge.durationMs : (dir * cfg.speed * DT) / 1000;
-  p.x = Math.min(ctx.arena.width - cfg.width / 2, Math.max(cfg.width / 2, p.x + dx));
+  const { lo, hi } = movableSpan(ctx);
+  p.x = Math.min(hi, Math.max(lo, p.x + dx));
+  if (ctl.bossBlocks) {
+    const leftSide = state.player.x <= bossXNow(state, ctx);
+    const edge = bossEdge(ctx, bossXNow({ t: t1, slot: state.slot, snapshots: state.snapshots }, ctx), leftSide);
+    p.x = Math.min(hi, Math.max(lo, leftSide ? Math.min(p.x, edge) : Math.max(p.x, edge)));
+  }
 
   // 점프 높이: 체공 시간 동안 포물선
   if (p.jumpStart !== null) {
@@ -504,6 +556,13 @@ export function stepSim(state: SimState, input: SimInput, ctx: SimContext): SimS
   hitKeys = hitKeys.filter((k) => alive.has(k.split(':')[0]));
 
   return { t: t1, player: p, slot, snapshots, hitKeys };
+}
+
+/** 지금 보스 몸 가운데 x (돌진 중이면 움직인 자리) */
+export function bossXNow(s: Pick<SimState, 't' | 'slot' | 'snapshots'>, ctx: SimContext): number {
+  const snap = s.snapshots.find((x) => x.slot === s.slot);
+  const pat = snap ? ctx.patterns.get(snap.patternId) : undefined;
+  return bossXAt(pat, snap, snap ? s.t - snap.start : 0, ctx);
 }
 
 /** 여러 스텝을 한 번에 (조작은 스텝 번호로 고른다) */
@@ -574,24 +633,35 @@ export type SpotChecker = {
   walk: (x: number) => boolean;
   /** 그 자리에 선 순간의 조준으로 만든 시간별 공격 판정 도형 (times[i]일 때 active[i]) */
   frames: (x: number) => { x0: number; times: number[]; active: Hazard[][] };
+  /** x0에 선 플레이어가 걸어가거나 구를 때 갈 수 있는 곳으로 자르는 함수 */
+  moveClamp: (x0: number) => (x: number) => number;
 };
 
 /**
  * 패턴 하나를 '패턴 시작 순간 x(플레이어 중심)에 서 있을 때'로 판정하는 함수 묶음.
  * 1/60초 간격으로 공격 판정과 겹치는지 본다. 같은 패턴으로 여러 자리를 볼 때 준비를 한 번만 한다.
  */
-export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): SpotChecker {
+export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player' | 'control'>): SpotChecker {
   const ctx = makeContext(boss, [p], { kind: 'pattern', patternId: p.id }, 1);
   const cfg = boss.player;
   const horizon = p.shape === 'projectile' ? lifetimeMs(p, ctx) : p.telegraphMs + p.activeMs;
   const times: number[] = [];
   for (let t = 0; t <= horizon; t += DT) times.push(t);
   const starts = times.filter((_, i) => i % 2 === 0);
-  const clampX = (x: number) => Math.min(boss.arena.width - cfg.width / 2, Math.max(cfg.width / 2, x));
+  // 조작 범위: 갈 수 있는 가로 범위, 보스 몸이 막으면 처음 선 쪽에 머묾, 쓸 수 있는 조작
+  const ctl = ctx.control;
+  const { lo, hi } = movableSpan(ctx);
+  const clampX = (x: number) => Math.min(hi, Math.max(lo, x));
+  const moveClamp = (x0: number) => {
+    if (!ctl.bossBlocks) return clampX;
+    const leftSide = x0 <= ctx.bossHomeX;
+    const edge = bossEdge(ctx, ctx.bossHomeX, leftSide);
+    return (x: number) => clampX(leftSide ? Math.min(x, edge) : Math.max(x, edge));
+  };
 
   /** 그 자리에 선 순간의 조준으로, 시간마다 공격 판정 도형을 한 번만 만든다 */
   const prepare = (x: number) => {
-    const x0 = clampX(x);
+    const x0 = moveClamp(clampX(x))(clampX(x));
     const snap = snapshotFor({ index: 0, patternId: p.id, start: 0, end: 1 }, { x: x0, y: 0 }, ctx);
     const active = times.map((t) => patternHazards(p, snap, t, ctx).filter((h) => h.phase === 'active'));
     const hitAt = (px: number, py: number, i: number) => {
@@ -603,8 +673,11 @@ export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): S
     return { x0, hitAt, active };
   };
   const stillHit = (x0: number, hitAt: (x: number, y: number, i: number) => boolean) => times.some((_, i) => hitAt(x0, 0, i));
-  const walkOk = (x0: number, hitAt: (x: number, y: number, i: number) => boolean) =>
-    ([-1, 1] as const).some((d) => times.every((t, i) => !hitAt(clampX(x0 + (d * cfg.speed * t) / 1000), 0, i)));
+  const walkOk = (x0: number, hitAt: (x: number, y: number, i: number) => boolean) => {
+    if (!ctl.walk) return false;
+    const mc = moveClamp(x0);
+    return ([-1, 1] as const).some((d) => times.every((t, i) => !hitAt(mc(x0 + (d * cfg.speed * t) / 1000), 0, i)));
+  };
 
   const check = (x: number): SpotCheck => {
     const { x0, hitAt, active } = prepare(x);
@@ -616,17 +689,18 @@ export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): S
     const near = times.flatMap((_, i) => (active[i].some((h) => overlaps(h.shape, band)) ? [i] : []));
     const lastNear = near.length ? times[near[near.length - 1]] : -1;
     const useful = starts.filter((s) => s <= lastNear);
-    const dodge = ([-1, 1] as const).some((d) =>
+    const mc = moveClamp(x0);
+    const dodge = ctl.dodge && ([-1, 1] as const).some((d) =>
       useful.some((s) =>
         near.every((i) => {
           const t = times[i];
           if (t >= s && t < s + cfg.dodge.iframeMs) return true;
           const k = t < s ? 0 : Math.min(1, (t - s) / Math.max(1, cfg.dodge.durationMs));
-          return !hitAt(clampX(x0 + d * cfg.dodge.distance * k), 0, i);
+          return !hitAt(mc(x0 + d * cfg.dodge.distance * k), 0, i);
         }),
       ),
     );
-    const jump = useful.some((s) =>
+    const jump = ctl.jump && useful.some((s) =>
       near.every((i) => {
         const k = (times[i] - s) / Math.max(1, cfg.jump.durationMs);
         const y = k > 0 && k < 1 ? 4 * cfg.jump.height * k * (1 - k) : 0;
@@ -652,6 +726,7 @@ export function spotChecker(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): S
       const { x0, active } = prepare(x);
       return { x0, times, active };
     },
+    moveClamp,
   };
 }
 
@@ -665,7 +740,7 @@ export type DodgeCheck = SpotCheck & {
  * 패턴 하나를 가까움·중간·멀음 거리에서 기하 계산으로 판정한다.
  * 패턴 시작(전조 시작) 순간 플레이어가 그 자리에 서 있다고 보고, 1/60초 간격으로 위험 범위와 겹치는지 본다.
  */
-export function dodgeCheck(p: Pattern, boss: Pick<Boss, 'arena' | 'player'>): DodgeCheck[] {
+export function dodgeCheck(p: Pattern, boss: Pick<Boss, 'arena' | 'player' | 'control'>): DodgeCheck[] {
   const sc = spotChecker(p, boss);
   const front = sc.ctx.bossHomeX - BOSS_W / 2;
   return (Object.keys(DODGE_GAPS) as DodgeDistance[]).map((distance) => {

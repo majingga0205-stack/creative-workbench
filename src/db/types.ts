@@ -269,6 +269,13 @@ export type Phase = {
   gapIntended?: boolean;
 };
 
+/**
+ * 플레이어가 조작으로 움직일 수 있는 범위 (v9, 2026-12-02). 미리보기·피할 수 있나·범위 분석·회피 가능성 확인이 모두 따른다.
+ * minX~maxX: 몸이 갈 수 있는 가로 범위(px). startX: 처음 서 있는 자리(몸 가운데). bossBlocks: 보스 몸을 지나갈 수 없음.
+ * walk·jump·dodge: 쓸 수 있는 조작.
+ */
+export type PlayerControl = { minX: number; maxX: number; startX: number; bossBlocks: boolean; walk: boolean; jump: boolean; dodge: boolean };
+
 /** 보스 (작품별). 횡스크롤: 아레나 바닥 = 아래쪽 끝 */
 export type Boss = {
   id: string;
@@ -288,6 +295,8 @@ export type Boss = {
     dodge: { distance: number; durationMs: number; iframeMs: number; cooldownMs: number };
   };
   phases: Phase[];
+  /** 플레이어 조작 범위 (v9). 없으면 아레나 전체·모든 조작·보스 몸 통과 */
+  control?: PlayerControl;
   createdAt: string;
   updatedAt: string;
 };

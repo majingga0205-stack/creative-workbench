@@ -140,6 +140,7 @@ export function BossEditor({ boss, characters, settings, workTitle, onDeleted }:
           onMark={(patternId: string, kind: PatternWarningKind, mark: WarningMark | undefined) =>
             updPhase(selPhase.id, { patterns: selPhase.patterns.map((p) => (p.id === patternId ? { ...p, ...setWarningMark(p, kind, mark) } : p)) })
           }
+          onControl={(control) => setB((x) => ({ ...x, control }))}
         />
       )}
 
